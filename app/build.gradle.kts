@@ -11,8 +11,8 @@ android {
         applicationId = "org.daftardayn.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 17
-        versionName = "2.4"
+        versionCode = 1
+        versionName = "1.0.0"
         // بصمة النسخة: رقم النسخة واسم صاحبها بيجوا من متغيرات البيئة وقت البناء (النسخة الأساسية بتضلّ فاضية).
         // الأحرف غير ASCII بتتحوّل لـ \uXXXX حتى ما تتخربط بأي ترميز.
         fun jlit(s: String): String = s.map { ch ->

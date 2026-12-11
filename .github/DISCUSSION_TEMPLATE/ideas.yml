@@ -1,0 +1,15 @@
+title: "[Idea] "
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like the app to do? · شو بدك التطبيق يعمل؟
+    validations: { required: true }
+  - type: textarea
+    id: like
+    attributes:
+      label: What do you like about it? · شو عجبك؟
+  - type: textarea
+    id: suggest
+    attributes:
+      label: What else do you suggest? · شو بتقترح كمان؟

@@ -1,0 +1,21 @@
+name: Idea / what would you like? · اقتراح
+description: Tell us what you would like the app to do (أخبرنا شو بدك التطبيق يعمل)
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like the app to do that it doesn't? · شو بدك التطبيق يعمل وما عم يعمله؟
+    validations: { required: true }
+  - type: textarea
+    id: like
+    attributes:
+      label: What do you like about it? · شو عجبك فيه؟
+  - type: textarea
+    id: suggest
+    attributes:
+      label: Anything else you suggest? · شو بتقترح كمان؟
+  - type: input
+    id: use
+    attributes:
+      label: What do you use it for? (shop, station, personal...) · لأي شغل بتستعمله؟

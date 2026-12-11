@@ -1,0 +1,16 @@
+name: Bug report · خطأ
+description: Something is wrong or a number looks incorrect
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? What did you type and what did the app answer? · شو صار؟ شو كتبت وشو جاوب؟
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: App version and Android version · نسخة التطبيق والأندرويد
+  - type: markdown
+    attributes:
+      value: Please do not post real customer names or private financial data.
