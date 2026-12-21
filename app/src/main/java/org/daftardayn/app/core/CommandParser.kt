@@ -39,6 +39,12 @@ sealed class Cmd {
     data class Correct(val wrong: String, val right: String) : Cmd()
     object CorrectionsList : Cmd()
     data class ForgetCorrection(val wrong: String) : Cmd()
+    /** «صنف زيت <الاسم> <السعر> [(مرادف، مرادف)]»: إضافة صنف لقائمة الزيت. */
+    data class OilAdd(val text: String, val synonyms: String) : Cmd()
+    /** «احذف صنف <الاسم>»: أرشفة صنف زيت. */
+    data class OilRemove(val name: String) : Cmd()
+    /** «غير اسم صنف <القديم> الى <الجديد>». */
+    data class OilRename(val from: String, val to: String) : Cmd()
     data class Unknown(val message: String) : Cmd()
 }
 
@@ -166,6 +172,41 @@ object CommandParser {
         }
     }
 
+    private val oilAddHeads = setOf("اضف", "اضافه", "اضافة", "ضيف", "زيد")
+    private val oilDelVerbs = setOf("احذف", "امسح", "شيل", "الغي", "الغاء", "ازل", "حذف")
+    const val OIL_ADD_USAGE = "صيغة إضافة صنف زيت: صنف زيت Mobil 10w40 905 الف — مع أسماء تانية بين قوسين بالآخر: صنف زيت Mobil 10w40 905 الف (موبيل، موبيل 10)"
+    const val OIL_RENAME_USAGE = "صيغة تغيير اسم صنف: غير اسم صنف RX 40 الى RX 40 جديد"
+
+    /** أوامر إدارة قائمة الزيت: إضافة / أرشفة / تغيير اسم. */
+    private fun parseOilAdmin(kw: List<String>, words: List<String>, parenNote: String): Cmd? {
+        // «صنف زيت …» أو «اضف صنف زيت …»
+        val addAt = when {
+            kw.size >= 2 && kw[0] == "صنف" && kw[1] == "زيت" -> 2
+            kw.size >= 3 && kw[0] in oilAddHeads && kw[1] == "صنف" && kw[2] == "زيت" -> 3
+            else -> -1
+        }
+        if (addAt > 0) {
+            if (words.size <= addAt) return Cmd.Unknown(OIL_ADD_USAGE)
+            return Cmd.OilAdd(words.drop(addAt).joinToString(" "), parenNote)
+        }
+        if (kw.size >= 2 && kw[0] in oilDelVerbs && kw[1] == "صنف") {
+            var at = 2
+            if (kw.getOrNull(2) == "زيت" && kw.size > 3) at = 3
+            if (words.size <= at) return Cmd.Unknown("أي صنف بدك تشيل؟ مثال: احذف صنف كاز")
+            val n = words.drop(at).joinToString(" ")
+            return Cmd.OilRemove(if (parenNote.isEmpty()) n else "$n ($parenNote)")
+        }
+        if (kw.size >= 3 && (kw[0] == "عدل" || kw[0] == "غير") && (kw[1] == "اسم" || kw[1] == "الاسم") && kw[2] == "صنف") {
+            var rest = words.drop(3); var restK = kw.drop(3)
+            if (restK.firstOrNull() == "من") { rest = rest.drop(1); restK = restK.drop(1) }
+            val sep = restK.indexOfFirst { it == "الى" || it == "الي" }
+            if (sep <= 0 || sep == restK.size - 1) return Cmd.Unknown(OIL_RENAME_USAGE)
+            val to = rest.drop(sep + 1).joinToString(" ")
+            return Cmd.OilRename(rest.take(sep).joinToString(" "), if (parenNote.isEmpty()) to else "$to ($parenNote)")
+        }
+        return null
+    }
+
     /** بعد المبلغ: أي كلمات مو جزء من المبلغ = ملاحظة. يرجع (نص المبلغ، الملاحظة). */
     fun splitAmountNote(amountText: String): Pair<String, String> {
         val ws = amountText.split(" ").filter { it.isNotEmpty() }
@@ -222,6 +263,7 @@ object CommandParser {
             if (kw[1] in setOf("الصرف", "الدولار", "صرف", "الدولاء")) return Cmd.SetRate(words.drop(2).joinToString(" ").ifEmpty { null })
             return Cmd.SetPrice(words.drop(1).joinToString(" "))
         }
+        parseOilAdmin(kw, words, parenNote)?.let { return it }
         if (k in setOf("تراجع", "الغي اخر حركه", "الغي اخر حركة", "الغاء اخر حركه", "الغاء اخر حركة")) return Cmd.Undo
 
         // «الغي» / «الغاء» لحالها أو «الغي اخر عملية/حركة/قيد»: إلغاء آخر حركة (بيسأل تأكيد قبل ما ينفّذ)

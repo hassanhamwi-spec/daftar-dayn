@@ -52,7 +52,7 @@ object CoreSuite {
 
     fun runAll(): List<String> {
         passed = 0; failures.clear()
-        money(); numbers(); config(); products(); parser(); acceptance(); golden(); flows(); persistence(); closing(); oilQty(); batch(); hiddenCancelled(); boxes(); notes(); learning(); formalTemplates(); misplacedVerbs(); openBox(); pricesAndRate(); customBoxes(); speech(); deleteBoxes(); noteGuard(); auditAndCarry(); reviewRegressions(); lateDaysSetting(); settleAccount(); v17Storage(); v17Amounts(); v17SettleAll(); v17Batch1(); v17Review2(); v18Currency(); v19NumWords(); v20(); v20Review(); v20Fuzz(); v21(); v21Seq(); v21Brand(); v22(); v23(); v24(); v24amounts(); v24names(); v24delete(); v24carry(); v24review(); fuzz()
+        money(); numbers(); config(); products(); parser(); acceptance(); golden(); flows(); persistence(); closing(); oilQty(); batch(); hiddenCancelled(); boxes(); notes(); learning(); formalTemplates(); misplacedVerbs(); openBox(); pricesAndRate(); customBoxes(); speech(); deleteBoxes(); noteGuard(); auditAndCarry(); reviewRegressions(); lateDaysSetting(); settleAccount(); v17Storage(); v17Amounts(); v17SettleAll(); v17Batch1(); v17Review2(); v18Currency(); v19NumWords(); v20(); v20Review(); v20Fuzz(); v21(); v21Seq(); v21Brand(); v22(); v23(); v24(); v24amounts(); v24names(); v24delete(); v24carry(); v24review(); v25oilAdmin(); v25import(); v25scan(); fuzz()
         return failures.toList()
     }
 
@@ -2862,6 +2862,172 @@ object CoreSuite {
         }
         ok("fuzz ran $steps steps", steps == 6000)
         ok("fuzz actually exercised box closes ($boxSteps steps) and qty>1 ($qtySteps steps)", boxSteps > 100 && qtySteps > 100, "box=$boxSteps qty=$qtySteps")
+    }
+
+    // ───────── v2.5: إدارة قائمة الزيت (إضافة / أرشفة / اسم) ─────────
+    fun v25oilAdmin() {
+        // المحلل
+        check("v25 parse add", Cmd.OilAdd("Mobil 10w40 905 الف", "موبيل، موبيل 10"), CommandParser.parse("صنف زيت Mobil 10w40 905 الف (موبيل، موبيل 10)"))
+        check("v25 parse add with verb", Cmd.OilAdd("كاز ممتاز 300000", ""), CommandParser.parse("اضف صنف زيت كاز ممتاز 300000"))
+        check("v25 parse remove", Cmd.OilRemove("كاز"), CommandParser.parse("احذف صنف كاز"))
+        check("v25 parse remove keeps paren of name", Cmd.OilRemove("MAXIMA 5W/40 (12x1)"), CommandParser.parse("احذف صنف MAXIMA 5W/40 (12x1)"))
+        check("v25 parse rename", Cmd.OilRename("RX 40", "RX Forty"), CommandParser.parse("غير اسم صنف RX 40 الى RX Forty"))
+        check("v25 parse rename with إلى", Cmd.OilRename("RX 40", "RX Forty"), CommandParser.parse("عدل اسم صنف من RX 40 إلى RX Forty"))
+        check("v25 debt rename untouched", Cmd.Rename("شوالي", "شوا"), CommandParser.parse("عدل الاسم من شوالي الى شوا"))
+        ok("v25 add without price = usage", CommandParser.parse("صنف زيت") is Cmd.Unknown)
+
+        val dir = tmp(); val c = Clock(LocalDateTime.of(2026, 12, 21, 8, 0)); val e = newEngine(dir, c)
+        // إضافة بتأكيد
+        val q = e.handle("صنف زيت Mobil 10w40 905 الف (موبيل، كاز)")
+        ok("v25 add asks", q.options.contains("✅ نعم، أضف الصنف") && last(q).contains("905,000"), last(q))
+        ok("v25 add drops synonym owned by another item", last(q).contains("ما رح زيد") && last(q).contains("كاز"), last(q))
+        ok("v25 nothing added before yes", !last(e.handle("اسعار الزيت")).contains("Mobil 10w40"))
+        e.handle("صنف زيت Mobil 10w40 905 الف (موبيل)")
+        val y = e.handle("✅ نعم، أضف الصنف")
+        ok("v25 added", last(y).contains("انضاف") && last(y).contains("احذف صنف Mobil 10w40"), last(y))
+        e.handle("مبيع زيت موبيل")
+        check("v25 sell new item by synonym", 905_000L, e.day!!.oilSales().last().amount)
+        ok("v25 duplicate add refused", last(e.handle("صنف زيت كاز 300 الف")).contains("موجود أصلاً"))
+        ok("v25 duplicate by synonym refused", last(e.handle("صنف زيت موبيل 300 الف")).contains("من أسمائه التانية"))
+        ok("v25 bad name refused", last(e.handle("صنف زيت 123 300 الف")).contains("❌"))
+        // أرشفة
+        val sold = e.day!!.oilSales().size
+        val rq = e.handle("احذف صنف كاز")
+        ok("v25 archive asks", rq.options.contains("✅ نعم، شيل الصنف"), last(rq))
+        e.handle("✅ نعم، شيل الصنف")
+        ok("v25 archived item not sellable", last(e.handle("مبيع زيت كاز")).contains("❌") && e.day!!.oilSales().size == sold)
+        ok("v25 list shows archived", last(e.handle("اسعار الزيت")).contains("مؤرشفة (1): كاز"))
+        val back = e.handle("صنف زيت كاز 260 الف")
+        ok("v25 re-add archived = restore", last(back).contains("كان مؤرشف"), last(back))
+        e.handle("✅ نعم، أضف الصنف"); e.handle("مبيع زيت كاز")
+        check("v25 restored with new price", 260_000L, e.day!!.oilSales().last().amount)
+        // تغيير اسم
+        e.handle("مبيع زيت RX 40")
+        val rn = e.handle("غير اسم صنف RX 40 الى RX Forty")
+        ok("v25 rename asks", rn.options.contains("✅ نعم، غيّر الاسم"), last(rn))
+        e.handle("✅ نعم، غيّر الاسم")
+        e.handle("مبيع زيت RX 40")
+        check("v25 old name still sells (as new name)", "RX Forty", e.day!!.oilSales().last().name)
+        ok("v25 old sale keeps old name", e.day!!.oilSales().any { it.name == "RX 40" })
+        ok("v25 rename to used name refused", last(e.handle("غير اسم صنف RX Forty الى كاز")).contains("مستعمل"))
+        e.handle("سعر RX Forty 350 الف"); e.handle("نعم"); e.handle("مبيع زيت RX Forty")
+        check("v25 price after rename", 350_000L, e.day!!.oilSales().last().amount)
+        e.handle("احذف صنف caltex 20w50"); e.handle("✅ نعم، شيل الصنف")
+        ok("v25 rename to archived name refused", last(e.handle("غير اسم صنف RX Forty الى caltex 20w50")).contains("مؤرشف"))
+        // بعد إعادة التشغيل: كل شي محفوظ
+        val e2 = newEngine(dir, c)
+        val l2 = last(e2.handle("اسعار الزيت"))
+        ok("v25 persists: added/renamed/archived", l2.contains("Mobil 10w40") && l2.contains("RX Forty — 350,000") && !l2.contains("• RX 40 —") && l2.contains("caltex 20w50"), l2)
+        e2.handle("مبيع زيت كاز")
+        check("v25 persists restored price", 260_000L, e2.day!!.oilSales().last().amount)
+        // سجل التغييرات بتقرير آخر اليوم
+        val st = Settings().also { it.load(FileStore(File(dir, "data")).readSettings()) }
+        val ch = st.changeLines(LocalDateTime.of(2026, 12, 21, 0, 0)).joinToString("\n")
+        ok("v25 report lines", ch.contains("صنف زيت جديد: Mobil 10w40") && ch.contains("انشال") && ch.contains("RX 40 ← RX Forty"), ch)
+        check("v25 settings no rejected lines", 0, st.rejected)
+        // سطر إعدادات معدّل باليد (crc غلط) بينرفض
+        val s2 = Settings()
+        val line = s2.encodeOilAdd(LocalDateTime.of(2026, 12, 21, 9, 0), "Test Oil", 100_000L, listOf("تست"))
+        ok("v25 encoded add applies", s2.apply(line) && s2.oilCatalog(emptyList()).single().synonyms == listOf("تست"))
+        ok("v25 tampered add rejected", !Settings().apply(line.replace("100000", "900000")))
+        // ترتيب العمليات: سعر ← اسم ← سعر
+        val s3 = Settings(); val t = LocalDateTime.of(2026, 12, 21, 10, 0)
+        val base = listOf(OilItem("A1", 1000, listOf("ايه")))
+        s3.apply(s3.encodePrice(t, Settings.OIL, "A1", 1000, 2000)); s3.apply(s3.encodeOilRename(t, "A1", "B2")); s3.apply(s3.encodePrice(t, Settings.OIL, "B2", 2000, 3000))
+        check("v25 replay order", listOf(OilItem("B2", 3000, listOf("ايه", "A1"))), s3.oilCatalog(base))
+        s3.apply(s3.encodeOilArchive(t, "B2"))
+        check("v25 archive replay", 0, s3.oilCatalog(base).size); check("v25 archived list", listOf("B2"), s3.archivedOil(base))
+        Money.rate = config.rate
+    }
+
+    // ───────── v2.5: استيراد قائمة أسعار ─────────
+    fun v25import() {
+        // المحلل
+        val p = PriceImport.parse("الصنف | السعر\nRX 40 297,000 ل.ل\nكاز ٢٥٠٬٠٠٠\nMobil Super 3000 5W40 905,000\nRX ATF 330 الف\nشي بلا سعر\nX oil 10 $\nيورو جلف دوت 3 171,000\nRX 2T\t| 297000")
+        check("v25 import rows", listOf(PriceImport.Row("RX 40", 297_000, 1), PriceImport.Row("كاز", 250_000, 2), PriceImport.Row("Mobil Super 3000 5W40", 905_000, 3),
+            PriceImport.Row("RX ATF", 330_000, 4), PriceImport.Row("يورو جلف دوت 3", 171_000, 7), PriceImport.Row("RX 2T", 297_000, 8)), p.rows)
+        check("v25 import skipped (no price, foreign currency)", 2, p.skipped.size)
+        // نسبة التشابه
+        check("v25 ratio same", 1.0, PriceImport.ratio("abcd", "abcd"))
+        check("v25 ratio difflib", 0.75, PriceImport.ratio("abcd", "bcde"))
+        check("v25 ratio none", 0.0, PriceImport.ratio("abc", "xyz"))
+        ok("v25 word order ignored", PriceImport.similarity("بوستر اوكتان", "اوكتان بوستر") == 1.0)
+        // التصنيف مقابل القائمة الأساسية
+        val items = config.items
+        val ms = PriceImport.classify(listOf(PriceImport.Row("RX 40", 330_000, 0), PriceImport.Row("كار", 260_000, 1), PriceImport.Row("Valvoline MaxLife 10W40", 840_000, 2),
+            PriceImport.Row("RX 40", 330_000, 3), PriceImport.Row("RX 2T", 900_000, 4), PriceImport.Row("كومرشيال", 180_000, 5), PriceImport.Row("caltex 20w50", 742_000, 6)), items)
+        check("v25 kinds", listOf(PriceImport.Kind.CHANGE, PriceImport.Kind.CHECK, PriceImport.Kind.DUP, PriceImport.Kind.CHECK, PriceImport.Kind.CHECK, PriceImport.Kind.SAME), ms.filterIndexed { i, _ -> i != 2 }.map { it.kind })
+        ok("v25 unknown item never auto", ms[2].kind == PriceImport.Kind.NEW || ms[2].kind == PriceImport.Kind.CHECK, ms[2].toString())
+        check("v25 OCR-like name suggests right item", "كاز", ms[1].item?.name)
+        ok("v25 big jump needs review", ms[4].reason.contains("السعر"), ms[4].reason)
+        ok("v25 ambiguous needs review", ms[5].reason.contains("أكتر من نوع"), ms[5].reason)
+
+        // المحرّك: ملخص بلا تغيير، ثم طبّق الواضح، ثم راجع الباقي صف صف
+        val dir = tmp(); val c = Clock(LocalDateTime.of(2026, 12, 21, 8, 0)); val e = newEngine(dir, c)
+        val r = e.handle("استيراد اصناف\nRX 40 330,000\nكار 260,000\nValvoline MaxLife 10W40 840,000\nكاز 250,000\nباسل 50 الف")
+        ok("v25 summary", last(r).contains("💲") && last(r).contains("🔎") && last(r).contains("➕") && last(r).contains("لسا ما تغيّر شي"), last(r))
+        ok("v25 import lines are not executed as commands", e.day == null || e.day!!.movements.isEmpty())
+        ok("v25 nothing changed before choice", last(e.handle("❌ إلغاء")).contains("ما سجّلت شي") && last(e.handle("سعر RX 40")).contains("297,000"))
+        e.handle("استيراد اصناف\nRX 40 330,000\nكار 260,000\nValvoline MaxLife 10W40 840,000\nكاز 250,000")
+        val a1 = e.handle("✅ طبّق الأسعار الجديدة الواضحة (1)")
+        ok("v25 clear prices applied, asks for rest", last(a1).contains("✅ RX 40: 297,000") && last(a1).contains("← 330,000") && a1.options.contains("🔎 راجع الباقي (2)"), last(a1))
+        val s1 = e.handle("🔎 راجع الباقي (2)")
+        val kazOpt = s1.options.firstOrNull { it.startsWith("✅ هو «كاز» — غيّر السعر لـ 260,000") }
+        ok("v25 review step check", last(s1).contains("(1/2)") && kazOpt != null && s1.image == null, last(s1) + s1.options)
+        val s2 = e.handle(kazOpt ?: "⏹ وقّف المراجعة")
+        ok("v25 review step new", last(s2).contains("✅ كاز: 250,000") && last(s2).contains("← 260,000") && s2.options.any { it.startsWith("➕ أضف «Valvoline MaxLife 10W40»") }, last(s2) + s2.options)
+        val fin = e.handle(s2.options.firstOrNull { it.startsWith("➕ أضف") } ?: "⏹ وقّف المراجعة")
+        ok("v25 review finished with undo", last(fin).contains("خلصت المراجعة") && last(fin).contains("تغيّر 2 سعر وانضاف 1 صنف") && last(fin).contains("سعر RX 40 297000") && last(fin).contains("احذف صنف Valvoline MaxLife 10W40"), last(fin))
+        e.handle("مبيع زيت كاز"); check("v25 imported price used", 260_000L, e.day!!.oilSales().last().amount)
+        e.handle("مبيع زيت valvoline maxlife 10w40"); check("v25 imported item sellable", 840_000L, e.day!!.oilSales().last().amount)
+        // وقف بالنص: اللي تطبّق بيضل، والرسالة بتقول شو تغيّر (مش «ما سجّلت شي»)
+        e.handle("استيراد اصناف\nRX ATF 350,000\nموبيل جديد 500,000")
+        e.handle("🔎 راجع صف صف (2)")
+        e.handle(e.pendingOptions.first { it.startsWith("✅ غيّر سعر RX ATF") })
+        val stop = e.handle("لا")
+        ok("v25 stop keeps applied and says so", last(stop).contains("وقّفت المراجعة") && last(stop).contains("تغيّر 1 سعر"), last(stop))
+        ok("v25 pending cleared after stop", e.pendingOptions.isEmpty())
+        // من صورة: مفتاح صورة الصف بيطلع مع كل خطوة
+        e.handle("استيراد اصناف من صورة\nRX 2T 310,000")
+        val ph = e.handle("🔎 راجع صف صف (1)")
+        check("v25 photo row image key", "scan:0", ph.image)
+        e.handle("⏹ وقّف المراجعة")
+        ok("v25 empty import = usage", last(e.handle("استيراد اصناف")).contains("الصق القائمة"))
+        ok("v25 nothing parsable", last(e.handle("استيراد اصناف\nكلام بلا أرقام")).contains("ما لقيت"))
+        val e2 = newEngine(dir, c)
+        val l = last(e2.handle("اسعار الزيت"))
+        ok("v25 import persists", l.contains("RX 40 — 330,000") && l.contains("Valvoline MaxLife 10W40") && l.contains("RX ATF — 350,000"), l)
+        Money.rate = config.rate
+    }
+
+    // ───────── v2.5: تجهيز صورة الجدول وتجميع الصفوف ─────────
+    fun v25scan() {
+        // أسطر سودا مايلة 3° → التقدير ≈ 3، وبعد التدوير ≈ 0
+        val w = 700; val h = 500; val px = IntArray(w * h) { 255 }
+        val tan = Math.tan(Math.toRadians(3.0))
+        for (row in 0 until 9) for (x in 40 until w - 40) {
+            if ((x / 25) % 3 == 2) continue
+            val y0 = 40 + row * 50 + ((x - w / 2) * tan).toInt()
+            for (t in 0 until 6) { val y = y0 + t; if (y in 0 until h) px[y * w + x] = 20 }
+        }
+        val g = ScanImage.Gray(w, h, px)
+        val est = ScanImage.estimateSkew(g)
+        ok("v25 skew estimated", Math.abs(est - 3.0) <= 0.5, "est=$est")
+        val fixed = ScanImage.estimateSkew(ScanImage.rotate(g, est))
+        ok("v25 skew fixed", Math.abs(fixed) <= 0.5, "after=$fixed")
+        // تسوية الإضاءة: ظل قوي عاليسار، الورقة بتصير فاتحة والكتابة بتضل غامقة
+        val sh = IntArray(w * h) { i -> val x = i % w; (120 + 130 * x / w).coerceAtMost(250) }
+        for (y in 200 until 230) for (x in 50 until 650) sh[y * w + x] = (sh[y * w + x] * 0.25).toInt()
+        val f = ScanImage.flatten(ScanImage.Gray(w, h, sh))
+        ok("v25 flatten paper bright both sides", f[20, 100] > 200 && f[680, 100] > 200, "${f[20, 100]} ${f[680, 100]}")
+        ok("v25 flatten text dark", f[100, 215] < 90 && f[600, 215] < 90, "${f[100, 215]} ${f[600, 215]}")
+        // تجميع الكلمات بصفوف (عربي يمين لليسار، والعنوان بلا أرقام بيروح)
+        val words = listOf(
+            ScanImage.Word("الصنف", 600, 10, 700, 40), ScanImage.Word("السعر", 50, 12, 150, 42),
+            ScanImage.Word("انتي", 620, 100, 700, 130), ScanImage.Word("فريز", 520, 102, 600, 132), ScanImage.Word("315,000", 40, 98, 200, 128),
+            ScanImage.Word("RX", 40, 200, 80, 230), ScanImage.Word("40", 90, 201, 130, 231), ScanImage.Word("297,000", 600, 199, 760, 229))
+        check("v25 group rows", listOf("انتي فريز 315,000", "RX 40 297,000"), ScanImage.group(words).map { it.text })
+        check("v25 group bbox", ScanImage.Line("انتي فريز 315,000", 40, 98, 700, 132), ScanImage.group(words)[0])
     }
 
     @JvmStatic

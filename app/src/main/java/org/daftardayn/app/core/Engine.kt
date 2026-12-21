@@ -4,7 +4,8 @@ import java.time.LocalDateTime
 
 /** رد التطبيق: رسائل + أزرار اختيار (عند وجود سؤال تأكيد). */
 /** formal = نص القالب الرسمي لكشف (للنسخ/المشاركة/الطباعة)؛ null إذا الرد مو كشف. */
-data class Reply(val texts: List<String>, val options: List<String> = emptyList(), val formal: String? = null, val exported: Boolean = false)
+/** image = مفتاح صورة تنعرض مع الرد (مثلاً «scan:3» = صورة الصف 3 من آخر جدول انصوّر)؛ الواجهة بتعرضها إذا عندها. */
+data class Reply(val texts: List<String>, val options: List<String> = emptyList(), val formal: String? = null, val exported: Boolean = false, val image: String? = null)
 
 /**
  * محرّك المحادثة: يفهم الأمر، يسأل عند أي التباس، ينفّذ على اليوم، ويحفظ كل عملية ناجحة فوراً.
@@ -181,6 +182,8 @@ class Engine(
 
     fun handle(input: String): Reply {
         val lines = Text.stripInvisible(input).split('\n', '\r').map { Text.clean(it) }.filter { it.isNotEmpty() }
+        // «استيراد اصناف» + قائمة: الرسالة كلها أمر واحد (مش أمر لكل سطر)
+        if (lines.isNotEmpty() && isImportHead(lines[0])) return importEntry(input)
         if (lines.size <= 1 && queue.isEmpty()) return handleOne(lines.firstOrNull() ?: "")
         val texts = mutableListOf<String>()
         if (lines.size > 1) {
@@ -436,7 +439,7 @@ class Engine(
                 if (real.size == 1) { pending = null; return real[0].run() }
                 return Reply(listOf("في أكثر من خيار — اختار من الأزرار 👇"))
             }
-            if (CommandParser.isNo(raw)) { pending = null; return Reply(listOf("تمام، ما سجّلت شي.")) }
+            if (CommandParser.isNo(raw)) { pending = null; return p.options.firstOrNull { it.cancel }?.run() ?: Reply(listOf("تمام، ما سجّلت شي.")) }
             Text.latinDigits(raw).toIntOrNull()?.let { n ->
                 if (n in 1..real.size) { pending = null; return real[n - 1].run() }
             }
@@ -773,7 +776,7 @@ class Engine(
     // ═════ الأسعار وسعر الصرف (تعديل من داخل التطبيق، بتأكيد، وبتنسجّل بوقتها) ═════
 
     private fun refreshItems() {
-        oilItems = config.items.map { i -> settings.oilPrice(i.name)?.let { i.copy(priceLira = it) } ?: i }
+        oilItems = settings.oilCatalog(config.items)
     }
 
     /** يحفظ سطر إعدادات ثم يطبّقه. يرجع نص الخطأ أو null. */
@@ -838,6 +841,282 @@ class Engine(
         if (scope == Settings.OIL) refreshItems()
         val cmd = if (scope == Settings.OIL) "سعر ${item.name} $old" else "$scope سعر ${item.name} $old"
         return Reply(listOf("✅ تغيّر سعر ${item.name}:\nمن ${Money.both(old)} ← إلى ${Money.both(newP)}\nبينطبق على المبيعات الجديدة بس. بيتسجّل بوقته بتقرير آخر اليوم.\nللتراجع: $cmd"))
+    }
+
+    // ═════ قائمة أصناف الزيت: إضافة / أرشفة / تغيير اسم (كلها بتأكيد، وبتنسجّل بملف الإعدادات بوقتها) ═════
+
+    private fun oilNameProblem(name: String): String? = when {
+        name.isBlank() -> "اسم الصنف فاضي"
+        name.length > 40 -> "اسم الصنف طويل كتير (40 حرف بالكتير)"
+        name.contains('|') || name.contains(';') -> "اسم الصنف فيه رمز ممنوع (| أو ;)"
+        name.none { it.isLetter() } -> "اسم الصنف لازم يكون فيه أحرف"
+        CommandParser.isYes(name) || CommandParser.isNo(name) -> "«$name» كلمة جواب، مش اسم صنف"
+        else -> null
+    }
+
+    /** الصنف الظاهر اللي اسمه أو واحد من أسمائه التانية هو نفس النص. */
+    private fun oilOwner(name: String, except: OilItem? = null): OilItem? {
+        val k = Text.key(name); val kn = Text.keyNoSpace(name)
+        return oilItems.firstOrNull { it !== except && (listOf(it.name) + it.synonyms).any { s -> Text.key(s) == k || Text.keyNoSpace(s) == kn } }
+    }
+
+    private fun archivedOilName(name: String): String? = settings.archivedOil(config.items).firstOrNull { Text.key(it) == Text.key(name) }
+
+    /** «Mobil 10w40 905 الف» → (الاسم، نص المبلغ): المبلغ = أقصر ذيل بيبدأ برقم وبينقرا مبلغ (أسماء الأصناف فيها أرقام). */
+    private fun splitNewItem(text: String): Pair<String, String>? {
+        val ws = text.split(" ").filter { it.isNotEmpty() }
+        for (i in ws.size - 1 downTo 1) {
+            if (Text.latinDigits(ws[i]).none { it.isDigit() }) continue
+            val r = NumberParser.parse(ws.drop(i).joinToString(" "))
+            if (r.lira != null || r.alts.isNotEmpty()) return Text.clean(ws.take(i).joinToString(" ")) to ws.drop(i).joinToString(" ")
+        }
+        return null
+    }
+
+    private fun oilAddCmd(text: String, synText: String): Reply {
+        val (name, amtText) = splitNewItem(text) ?: return Reply(listOf("ناقص السعر.\n${CommandParser.OIL_ADD_USAGE}"))
+        oilNameProblem(name)?.let { return Reply(listOf("❌ $it. ما سجّلت شي.")) }
+        val (amt, err) = amountOrError(amtText)
+        if (err != null) return err
+        val price = amt!!.lira!!
+        if (price <= 0) return Reply(listOf("❌ السعر لازم يكون أكبر من صفر. ما سجّلت شي."))
+        oilOwner(name)?.let { o ->
+            val alias = if (Text.key(o.name) != Text.key(name)) " («$name» من أسمائه التانية)" else ""
+            return Reply(listOf("الصنف «${o.name}» موجود أصلاً بسعر ${Money.both(o.priceLira)}$alias.\nلتغيير السعر: سعر ${o.name} ${Money.lira(price)}"))
+        }
+        val syns = mutableListOf<String>(); val dropped = mutableListOf<String>()
+        for (raw in synText.split(Regex("[،,;؛]"))) {
+            val sy = Text.clean(raw)
+            if (sy.isEmpty() || Text.key(sy) == Text.key(name) || syns.any { Text.key(it) == Text.key(sy) }) continue
+            val owner = oilOwner(sy)
+            if (oilNameProblem(sy) != null || owner != null) dropped.add(sy + (owner?.let { " (مستعمل لـ «${it.name}»)" } ?: "")) else syns.add(sy)
+        }
+        val restore = archivedOilName(name)
+        val lines = mutableListOf(
+            if (restore != null) "🗄️ «$restore» كان مؤرشف — رح رجّعه للقائمة:" else "رح أضيف صنف زيت جديد:",
+            "• الاسم: $name", "• السعر: ${Money.both(price)}"
+        )
+        if (syns.isNotEmpty()) lines.add("• أسماء تانية بيفهمها: ${syns.joinToString("، ")}")
+        if (dropped.isNotEmpty()) lines.add("⚠️ ما رح زيد هالأسماء: ${dropped.joinToString("، ")}")
+        if (amt.needsConfirmation) lines.add(amt.warn())
+        lines.add("متأكد؟")
+        return ask(lines.joinToString("\n"), listOf(yes("✅ نعم، أضف الصنف") { doOilAdd(name, price, syns) }))
+    }
+
+    private fun doOilAdd(name: String, price: Long, syns: List<String>): Reply {
+        saveSetting(settings.encodeOilAdd(clock(), name, price, syns))?.let { return Reply(listOf("❌ $it — ما انضاف الصنف.")) }
+        refreshItems()
+        return Reply(listOf("✅ انضاف صنف الزيت «$name» بسعر ${Money.both(price)}.\nللبيع: مبيع زيت $name\nبيتسجّل بوقته بتقرير آخر اليوم.\nللتراجع: احذف صنف $name"))
+    }
+
+    private fun oilRemoveCmd(nameIn: String): Reply = withItem(nameIn, oilItems) { item ->
+        ask(
+            "رح أشيل «${item.name}» (${Money.lira(item.priceLira)}) من قائمة الزيت — أرشفة:\n" +
+                "• ما عاد يطلع بالمبيع ولا بالأسعار.\n• المبيعات اللي انسجّلت قبل بتضل متل ما هي بالكشوف والتقارير.\n" +
+                "• لإرجاعه: صنف زيت ${item.name} <السعر>\nمتأكد؟",
+            listOf(yes("✅ نعم، شيل الصنف") { doOilArchive(item) })
+        )
+    }
+
+    private fun doOilArchive(item: OilItem): Reply {
+        saveSetting(settings.encodeOilArchive(clock(), item.name))?.let { return Reply(listOf("❌ $it — الصنف ما انشال.")) }
+        refreshItems()
+        return Reply(listOf("✅ انشال «${item.name}» من قائمة الزيت (أرشفة). صار فيها ${oilItems.size} صنف.\nللتراجع: صنف زيت ${item.name} ${Money.lira(item.priceLira)}"))
+    }
+
+    private fun oilRenameCmd(fromIn: String, toIn: String): Reply = withItem(fromIn, oilItems) { item ->
+        val to = Text.clean(toIn)
+        oilNameProblem(to)?.let { return@withItem Reply(listOf("❌ $it. ما غيّرت شي.")) }
+        if (Text.key(to) == Text.key(item.name)) return@withItem Reply(listOf("الاسم هو نفسه أصلاً — ما غيّرت شي."))
+        oilOwner(to, except = item)?.let { return@withItem Reply(listOf("❌ الاسم «$to» مستعمل لصنف «${it.name}». اختار اسم تاني — ما غيّرت شي.")) }
+        archivedOilName(to)?.let { return@withItem Reply(listOf("❌ في صنف مؤرشف اسمه «$it». اختار اسم تاني — ما غيّرت شي.")) }
+        ask(
+            "رح غيّر اسم الصنف:\nمن «${item.name}» ← إلى «$to»\n" +
+                "• الاسم القديم بيضل مفهوم بالأوامر (مبيع زيت ${item.name}).\n• المبيعات اللي انسجّلت قبل بتضل باسمها القديم بالكشوف.\nمتأكد؟",
+            listOf(yes("✅ نعم، غيّر الاسم") { doOilRename(item, to) })
+        )
+    }
+
+    private fun doOilRename(item: OilItem, to: String): Reply {
+        saveSetting(settings.encodeOilRename(clock(), item.name, to))?.let { return Reply(listOf("❌ $it — الاسم ما تغيّر.")) }
+        refreshItems()
+        return Reply(listOf("✅ صار اسم الصنف «$to» (كان «${item.name}»).\nللتراجع: غير اسم صنف $to الى ${item.name}"))
+    }
+
+    // ═════ استيراد قائمة أسعار (نص ملصوق أو مقروء من صورة): ملخص أول، وما بيتغيّر شي إلا بموافقة ═════
+
+    private fun isImportHead(line: String): Boolean {
+        val k = Text.key(line)
+        return k == "استيراد" || k.startsWith("استيراد اصناف") || k.startsWith("استيراد الاصناف") || k.startsWith("استيراد اسعار") ||
+            k.startsWith("استيراد الاسعار") || k.startsWith("استيراد قائمه") || k.startsWith("استيراد قائمة") ||
+            k.startsWith("لصق قائمه") || k.startsWith("لصق قائمة") || k.startsWith("لصق اسعار") || k.startsWith("لصق الاسعار")
+    }
+
+    /** الرسالة كلها (أول سطر = الأمر، والباقي = القائمة). */
+    private fun importEntry(input: String): Reply {
+        val all = Text.stripInvisible(input).replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val headIdx = all.indexOfFirst { it.isNotBlank() }
+        val head = Text.clean(all[headIdx])
+        val body = all.drop(headIdx + 1).joinToString("\n")
+        val fromPhoto = Text.key(head).contains("صوره") || Text.key(head).contains("صورة")
+        safeChat("U|" + esc(head + if (body.isBlank()) "" else "\n" + body.trim()))
+        val pre = mutableListOf<String>()
+        if (queue.isNotEmpty()) { pre.add("(ألغيت ${queue.size} أمر قديم كانوا ناطرين)"); queue.clear() }
+        if (pending != null) { pending = null; pre.add("(ألغيت السؤال السابق وما سجّلته)") }
+        val r = try { pricedGuard() ?: gate(Book.OIL) ?: importCmd(body, fromPhoto) } catch (e: Exception) {
+            pending = null
+            Reply(listOf("⚠️ صار خطأ غير متوقع بقراءة القائمة: ${e.message}\nما تغيّر شي."))
+        }
+        val out = r.copy(texts = pre + r.texts, options = pendingOptions)
+        out.texts.forEach { safeChat("A|" + esc(it)) }
+        return out
+    }
+
+    private class ImportSession(val fromPhoto: Boolean) {
+        val done = mutableListOf<String>()
+        val undo = mutableListOf<String>()
+        var prices = 0
+        var added = 0
+    }
+
+    private fun itemsCount(n: Int): String = when {
+        n == 1 -> "صنف واحد"
+        n == 2 -> "صنفين"
+        n in 3..10 -> "$n أصناف"
+        else -> "$n صنف"
+    }
+
+    private fun pct(old: Long, new: Long): String = String.format(java.util.Locale.US, "%+.0f%%", (new.toDouble() / old - 1) * 100)
+    private fun pctScore(s: Double): String = "${(s * 100).toInt()}%"
+
+    private fun importCmd(body: String, fromPhoto: Boolean): Reply {
+        if (body.isBlank()) return Reply(listOf(
+            "الصق القائمة بنفس الرسالة: أول سطر «استيراد اصناف» وتحته كل صنف بسطر (الاسم والسعر). مثال:\nاستيراد اصناف\nRX 40 330,000\nكاز 260 الف\n" +
+                "أو صوّر جدول الأسعار من زر 📷 فوق. بيطلعلك ملخص، وما بيتغيّر شي إلا بموافقتك."
+        ))
+        val parsed = PriceImport.parse(body)
+        if (parsed.rows.isEmpty()) return Reply(listOf(
+            "ما لقيت ولا سطر فيه اسم صنف وسعر واضحين." +
+                (if (parsed.skipped.isEmpty()) "" else "\nأسطر ما فهمتها: ${parsed.skipped.take(5).joinToString(" · ")}") +
+                (if (fromPhoto) "\nجرّب صورة أوضح: إضاءة منيحة، الجدول معبّي الصورة، والجوال موازي للورقة." else "\nكل صنف بسطر: الاسم وبعده السعر (مثلاً: كاز 260,000).")
+        ))
+        val ms = PriceImport.classify(parsed.rows, oilItems)
+        val by = ms.groupBy { it.kind }
+        val change = by[PriceImport.Kind.CHANGE].orEmpty(); val check = by[PriceImport.Kind.CHECK].orEmpty()
+        val news = by[PriceImport.Kind.NEW].orEmpty(); val same = by[PriceImport.Kind.SAME].orEmpty(); val dups = by[PriceImport.Kind.DUP].orEmpty()
+        val sb = StringBuilder("📋 لقيت ${itemsCount(parsed.rows.size)}" + (if (fromPhoto) " بالصورة" else " بالقائمة") + ":")
+        if (change.isNotEmpty()) sb.append("\n\n💲 أسعار جديدة (الاسم واضح) — ${change.size}:\n" +
+            change.joinToString("\n") { "• ${it.item!!.name}: ${Money.lira(it.item.priceLira)} ← ${Money.lira(it.row.price)} (${pct(it.item.priceLira, it.row.price)})" })
+        if (check.isNotEmpty()) sb.append("\n\n🔎 بدها مراجعة — ${check.size}:\n" +
+            check.joinToString("\n") { "• «${it.row.name}» ${Money.lira(it.row.price)} — يمكن «${it.item!!.name}» (تطابق ${pctScore(it.score)}) — ${it.reason}" })
+        if (news.isNotEmpty()) sb.append("\n\n➕ مش موجودين بقائمتك — ${news.size}:\n" +
+            news.joinToString("\n") { "• «${it.row.name}» ${Money.lira(it.row.price)}" + (it.item?.let { i -> " (أقرب شي: ${i.name})" } ?: "") })
+        if (same.isNotEmpty()) sb.append("\n\n✔️ نفس السعر — ${same.size}: ${same.joinToString("، ") { it.item!!.name }}")
+        if (dups.isNotEmpty()) sb.append("\n\n♊ مكرّر (تجاهلته) — ${dups.size}: ${dups.joinToString("، ") { "«${it.row.name}»" }}")
+        if (parsed.skipped.isNotEmpty()) sb.append("\n\n⏭ أسطر ما فهمتها — ${parsed.skipped.size}: ${parsed.skipped.take(5).joinToString(" · ")}${if (parsed.skipped.size > 5) " …" else ""}")
+        val review = change + check + news
+        if (review.isEmpty()) return Reply(listOf(sb.append("\n\nكل شي متل ما هو — ما في شي يتغيّر.").toString()))
+        sb.append("\n\nلسا ما تغيّر شي. شو بدك؟")
+        val s = ImportSession(fromPhoto)
+        val opts = mutableListOf<Opt>()
+        if (change.isNotEmpty()) opts.add(Opt("✅ طبّق الأسعار الجديدة الواضحة (${change.size})") { applyClearPrices(s, change, check + news) })
+        opts.add(Opt("🔎 راجع صف صف (${review.size})") { reviewStep(s, review, 0) })
+        if (news.isNotEmpty() && (change.size + check.size) > 0) {
+            opts.add(Opt("💲 راجع الأسعار بس (${change.size + check.size})") { reviewStep(s, change + check, 0) })
+            opts.add(Opt("➕ راجع الأصناف الجديدة بس (${news.size})") { reviewStep(s, news, 0) })
+        }
+        return ask(sb.toString(), opts)
+    }
+
+    /** سؤال بمراجعة القائمة: زر الوقف بيعرض شو تغيّر لهلّق (مش «ما سجّلت شي»). */
+    private fun askReview(s: ImportSession, prompt: String, options: List<Opt>, image: String? = null): Reply {
+        pending = Pending(options + Opt("⏹ وقّف المراجعة", cancel = true) { finishImport(s, stopped = true) })
+        return Reply(listOf(prompt), image = image)
+    }
+
+    private fun applyClearPrices(s: ImportSession, change: List<PriceImport.Match>, rest: List<PriceImport.Match>): Reply {
+        val lines = change.map { applyImportPrice(s, it.item!!, it.row.price) }
+        val head = "طبّقت الأسعار الواضحة:\n" + lines.joinToString("\n")
+        if (rest.isEmpty()) return finishImport(s, stopped = false, head = head)
+        val r = askReview(s, "$head\n\nباقي ${rest.size} صف بدهم مراجعة (أسماء مش واضحة أو أصناف جديدة). بدك تراجعهم هلّق؟",
+            listOf(Opt("🔎 راجع الباقي (${rest.size})") { reviewStep(s, rest, 0) }))
+        return r
+    }
+
+    private fun applyImportPrice(s: ImportSession, item: OilItem, newP: Long): String {
+        val cur = oilItems.firstOrNull { Text.key(it.name) == Text.key(item.name) } ?: return "❌ «${item.name}» ما عاد موجود بالقائمة — تجاهلته."
+        if (cur.priceLira == newP) return "✔️ ${cur.name}: السعر نفسه ${Money.lira(newP)}."
+        saveSetting(settings.encodePrice(clock(), Settings.OIL, cur.name, cur.priceLira, newP))?.let { return "❌ ${cur.name}: $it" }
+        refreshItems()
+        s.prices++; s.undo.add("سعر ${cur.name} ${cur.priceLira}")
+        return "✅ ${cur.name}: ${Money.lira(cur.priceLira)} ← ${Money.lira(newP)}"
+    }
+
+    private fun applyImportAdd(s: ImportSession, name: String, price: Long): String {
+        oilNameProblem(name)?.let { return "❌ «$name»: $it — ما أضفته." }
+        oilOwner(name)?.let { return "❌ «$name» موجود أصلاً باسم «${it.name}» — ما أضفته." }
+        saveSetting(settings.encodeOilAdd(clock(), name, price, emptyList()))?.let { return "❌ «$name»: $it" }
+        refreshItems()
+        s.added++; s.undo.add("احذف صنف $name")
+        return "✅ انضاف «$name» بسعر ${Money.lira(price)}"
+    }
+
+    private fun reviewStep(s: ImportSession, steps: List<PriceImport.Match>, i: Int, prefix: String? = null): Reply {
+        if (i >= steps.size) return finishImport(s, stopped = false, head = prefix)
+        val m = steps[i]
+        val row = m.row
+        val next = { line: String -> reviewStep(s, steps, i + 1, line) }
+        val cur = m.item?.let { it0 -> oilItems.firstOrNull { Text.key(it.name) == Text.key(it0.name) } }
+        val sb = StringBuilder()
+        prefix?.let { sb.append(it).append("\n\n") }
+        sb.append("🔎 (${i + 1}/${steps.size}) «${row.name}» — ${Money.lira(row.price)}")
+        val opts = mutableListOf<Opt>()
+        fun priceOpt(label: String, item: OilItem) = Opt(label) { next(applyImportPrice(s, item, row.price)) }
+        fun warn(item: OilItem) = (row.price.toDouble() / item.priceLira).let { if (it >= 2.0 || it <= 0.5) " ⚠️ تغيير كبير" else "" }
+        when {
+            m.kind == PriceImport.Kind.CHANGE && cur != null -> {
+                sb.append("\nهو «${cur.name}»: سعره هلّق ${Money.lira(cur.priceLira)} ← بالقائمة ${Money.lira(row.price)} (${pct(cur.priceLira, row.price)})${warn(cur)}")
+                opts.add(priceOpt("✅ غيّر سعر ${cur.name} لـ ${Money.lira(row.price)}", cur))
+            }
+            m.kind == PriceImport.Kind.CHECK && cur != null -> {
+                sb.append("\nيمكن «${cur.name}» (تطابق ${pctScore(m.score)}) — ${m.reason}. سعره هلّق ${Money.lira(cur.priceLira)}${if (cur.priceLira != row.price) " (${pct(cur.priceLira, row.price)})${warn(cur)}" else ""}")
+                opts.add(if (cur.priceLira == row.price) Opt("✅ هو «${cur.name}» — نفس السعر") { next("✔️ ${cur.name}: السعر نفسه.") }
+                    else priceOpt("✅ هو «${cur.name}» — غيّر السعر لـ ${Money.lira(row.price)}", cur))
+            }
+            else -> {
+                sb.append("\nمش موجود بقائمتك." + (cur?.let { "\nأقرب صنف: «${it.name}» (تطابق ${pctScore(m.score)}) — سعره ${Money.lira(it.priceLira)}" } ?: ""))
+                cur?.let { opts.add(priceOpt("↔ هو «${it.name}» — غيّر السعر لـ ${Money.lira(row.price)}", it)) }
+            }
+        }
+        for (alt in m.alts) {
+            val a = oilItems.firstOrNull { Text.key(it.name) == Text.key(alt.name) } ?: continue
+            if (a === cur) continue
+            opts.add(if (a.priceLira == row.price) Opt("↔ هو «${a.name}» — نفس السعر") { next("✔️ ${a.name}: السعر نفسه.") }
+                else priceOpt("↔ هو «${a.name}» — غيّر السعر لـ ${Money.lira(row.price)}", a))
+        }
+        if (m.kind != PriceImport.Kind.CHANGE && oilNameProblem(row.name) == null && oilOwner(row.name) == null) {
+            val add = Opt("➕ أضف «${row.name}» صنف جديد بسعر ${Money.lira(row.price)}") { next(applyImportAdd(s, row.name, row.price)) }
+            // تطابق ضعيف: «صنف جديد» أول زر، حتى ما ينكبس اقتراح غلط بالغلط
+            if (m.score < 0.72) opts.add(0, add) else opts.add(add)
+        }
+        opts.add(Opt("⏭ تجاهل هالصف") { next("⏭ «${row.name}»: تجاهلته.") })
+        if (m.kind != PriceImport.Kind.CHANGE) sb.append("\n(إذا الاسم مقروء غلط: تجاهل، وبعدين اكتب: صنف زيت <الاسم الصح> <السعر>)")
+        if (s.fromPhoto) sb.append("\n📷 قارن مع صورة الصف 👇")
+        sb.append("\n(اللي طبّقته قبل بيضل)")
+        return askReview(s, sb.toString(), opts, image = if (s.fromPhoto) "scan:${row.line}" else null)
+    }
+
+    private fun finishImport(s: ImportSession, stopped: Boolean, head: String? = null): Reply {
+        pending = null
+        val sb = StringBuilder()
+        head?.let { sb.append(it).append("\n\n") }
+        sb.append(if (stopped) "⏹ وقّفت المراجعة." else "✅ خلصت المراجعة.")
+        if (s.prices + s.added == 0) sb.append(" ما تغيّر شي بقائمة الزيت.")
+        else {
+            sb.append(" تغيّر ${s.prices} سعر وانضاف ${s.added} صنف — بيتسجّلوا بوقتهم بتقرير آخر اليوم.")
+            sb.append("\nللتراجع (كل سطر أمر لحاله):\n" + s.undo.joinToString("\n"))
+        }
+        return Reply(listOf(sb.toString()))
     }
 
     private fun pricedGuard(): Reply? =
@@ -1401,6 +1680,9 @@ class Engine(
         is Cmd.Currencies -> currenciesCmd(c.words)
         is Cmd.SetPrice -> pricedGuard() ?: if (c.text.isBlank()) Reply(listOf("اكتب: سعر <الصنف> <المبلغ> — مثال: سعر RX 2T 400 الف")) else priceFor(Settings.OIL, c.text, oilItems)
         is Cmd.SetRate -> rateCmd(c.amountText)
+        is Cmd.OilAdd -> pricedGuard() ?: gate(Book.OIL) ?: oilAddCmd(c.text, c.synonyms)
+        is Cmd.OilRemove -> pricedGuard() ?: gate(Book.OIL) ?: oilRemoveCmd(c.name)
+        is Cmd.OilRename -> pricedGuard() ?: gate(Book.OIL) ?: oilRenameCmd(c.from, c.to)
         is Cmd.CreateBox -> createBox(c.name, c.type)
         is Cmd.Forget -> forgetCmd(c.word)
         is Cmd.VocabList -> vocabList()
@@ -1755,11 +2037,16 @@ class Engine(
         }
     }
 
-    private fun oilList(): String =
-        "🛢️ أصناف الزيت (${oilItems.size}):\n" + oilItems.joinToString("\n") { i ->
+    private fun oilList(): String {
+        val archived = settings.archivedOil(config.items)
+        return "🛢️ أصناف الزيت (${oilItems.size}):\n" + oilItems.joinToString("\n") { i ->
             val base = config.items.firstOrNull { it.name == i.name }?.priceLira
             "• ${i.name} — ${Money.both(i.priceLira)}" + (if (base != null && base != i.priceLira) " ✏️ معدّل (الأساسي ${Money.lira(base)})" else "")
-        } + "\nلتعديل سعر: سعر <الصنف> <المبلغ> — مثال: سعر RX 2T 400 الف"
+        } + (if (archived.isEmpty()) "" else "\n🗄️ مؤرشفة (${archived.size}): ${archived.joinToString("، ")}") +
+            "\nلتعديل سعر: سعر <الصنف> <المبلغ> — مثال: سعر RX 2T 400 الف" +
+            "\nإضافة: صنف زيت <الاسم> <السعر> — حذف: احذف صنف <الاسم> — اسم: غير اسم صنف <القديم> الى <الجديد>" +
+            "\nقائمة كاملة: «استيراد اصناف» وتحتها سطر لكل صنف — أو صوّر الجدول من زر 📷"
+    }
 
     // ─── تعديل الاسم ───
     private fun rename(fromIn: String, toIn: String): Reply = findTodayDebt(fromIn, { from ->
@@ -2456,6 +2743,8 @@ class Engine(
             • إغلاق صندوق خلال اليوم: اغلق صندوق الزيت — اغلق صندوق الواصل
             • فتح صندوق جديد: افتح صندوق الزيت — افتح صندوق الواصل
             • تعديل سعر زيت: سعر RX 2T 400 الف — عرض السعر: سعر RX 2T — الأسعار: اسعار الزيت
+            • صنف زيت جديد: صنف زيت Mobil 10w40 905 الف (موبيل، موبيل 10) — حذف صنف (أرشفة): احذف صنف كاز — تغيير اسم: غير اسم صنف RX 40 الى RX 40 جديد
+            • قائمة أسعار كاملة: اكتب «استيراد اصناف» بأول سطر وتحتها كل صنف بسطر (الاسم والسعر)، أو صوّر الجدول من زر 📷 — بيطلع ملخص وما بيتغيّر شي إلا بموافقتك
             • سعر الصرف: سعر الصرف 90000 (بيسألك تأكيد ويسجّل التغيير بالتقرير) — لعملات تانية: سعر الصرف 1.1 — أو بالاتجاه التاني: سعر الصرف 89700 ليرة
             • عملة اليوم: العملات (بتعرض الحالية) — العملات يورو دولار — العملات دولار بلا (عملة وحدة). بتتغيّر بس قبل ما تفتح يوم جديد. العملات: ليرة لبنانية، دولار، يورو، كرونة سويدية، ليرة تركية، ليرة سورية
             • مبلغ بالعملة الثانية: باسل 200 دولار — ماجد 50 يورو (بيتحوّل بالسعر المحدّد). الزيت والأصناف المسعّرة بتشتغل بس لما العملة الأساسية ليرة لبنانية

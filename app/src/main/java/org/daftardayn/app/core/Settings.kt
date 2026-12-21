@@ -12,11 +12,17 @@ import java.time.LocalDateTime
  *   U|وقت|@TAG                         إعادة إنشاء صندوق مدمج محذوف
  *   S|وقت|مفتاح|قيمة                   إعداد عام (مثلاً أيام تذكير الديون، وعملات اليوم: curMain / curSecond)
  *   Q|وقت|أساسية|ثانية|قديمN|قديمD|جديدN|جديدD   سعر صرف لزوج عملات غير (ليرة لبنانية/دولار) كنسبة دقيقة
+ *   O|وقت|صنف|سعر|مرادف1;مرادف2        إضافة صنف زيت (أو إرجاع صنف مؤرشف بنفس الاسم)
+ *   Z|وقت|صنف                          أرشفة صنف زيت (بيختفي من القائمة، والمبيعات القديمة بتضل)
+ *   N|وقت|قديم|جديد                    تغيير اسم صنف زيت (القديم بيصير مرادف)
+ * قائمة الزيت النهائية = ملف الأصناف الأساسي + كل عمليات الزيت (P/O/Z/N) بترتيبها (oilOps).
  * ملف الإعدادات الأساسي (station_config.txt) بيبقى الأساس، وهالملف بيعدّل فوقه بس.
  * التراجع عن أي تعديل سعر = تسجيل السعر القديم من جديد (كل تغيير بيتسجّل بوقته).
  */
 class Settings {
     class Change(val time: LocalDateTime, val kind: Char, val scope: String, val item: String, val old: Long, val new: Long)
+    /** عملية على قائمة الزيت: 'P' سعر · 'O' إضافة · 'Z' أرشفة · 'N' تغيير اسم (arg = الاسم الجديد). */
+    class OilOp(val kind: Char, val name: String, val arg: String = "", val price: Long = 0, val synonyms: List<String> = emptyList())
     class BoxDef(val name: String, val type: String, val time: LocalDateTime) {
         val key: String get() = Text.key(name)
     }
@@ -36,9 +42,11 @@ class Settings {
     val life = mutableListOf<LifeEntry>()
     private val values = HashMap<String, String>()
     private val oilPrices = HashMap<String, Long>()
+    /** عمليات قائمة الزيت بترتيب الملف. */
+    val oilOps = mutableListOf<OilOp>()
     private val itemDefs = LinkedHashMap<String, LinkedHashMap<String, Pair<String, Long>>>() // boxKey → itemKey → (اسم، سعر)
 
-    fun clear() { changes.clear(); boxes.clear(); rate = null; pairRates.clear(); oilPrices.clear(); itemDefs.clear(); hidden.clear(); deletedBoxes.clear(); life.clear(); values.clear() }
+    fun clear() { changes.clear(); boxes.clear(); rate = null; pairRates.clear(); oilPrices.clear(); oilOps.clear(); itemDefs.clear(); hidden.clear(); deletedBoxes.clear(); life.clear(); values.clear() }
 
     /** أيام التأخير لتذكير الديون (الافتراضي 7). */
     val lateDays: Int get() = values["lateDays"]?.toIntOrNull()?.coerceIn(1, 365) ?: 7
@@ -95,6 +103,10 @@ class Settings {
     fun encodePrice(t: LocalDateTime, scope: String, item: String, old: Long, new: Long) = withCrc("P|$t|${f(scope)}|${f(item)}|$old|$new")
     fun encodeBox(t: LocalDateTime, name: String, type: String) = withCrc("B|$t|${f(name)}|$type")
     fun encodeItem(t: LocalDateTime, box: String, item: String, price: Long) = withCrc("I|$t|${f(box)}|${f(item)}|$price")
+    fun encodeOilAdd(t: LocalDateTime, item: String, price: Long, synonyms: List<String>) =
+        withCrc("O|$t|${f(item)}|$price|${synonyms.joinToString(";") { f(it).replace(";", ",") }}")
+    fun encodeOilArchive(t: LocalDateTime, item: String) = withCrc("Z|$t|${f(item)}")
+    fun encodeOilRename(t: LocalDateTime, old: String, new: String) = withCrc("N|$t|${f(old)}|${f(new)}")
 
     /** يطبّق سطر. يرجع false إذا السطر تالف (بيتجاهل). */
     fun apply(line: String): Boolean {
@@ -109,7 +121,7 @@ class Settings {
                 "P" -> { if (p.size != 6) return false; val n = p[5].toLong(); if (n <= 0) return false
                     val t = LocalDateTime.parse(p[1])
                     changes.add(Change(t, 'P', p[2], p[3], p[4].toLong(), n))
-                    if (p[2] == OIL) oilPrices[Text.key(p[3])] = n
+                    if (p[2] == OIL) { oilPrices[Text.key(p[3])] = n; oilOps.add(OilOp('P', p[3], price = n)) }
                     else itemDefs[Text.key(p[2])]?.let { m -> m[Text.key(p[3])]?.let { m[Text.key(p[3])] = it.first to n } } }
                 "B" -> { if (p.size != 4 || p[3] !in TYPES) return false
                     val d = BoxDef(p[2], p[3], LocalDateTime.parse(p[1]))
@@ -131,6 +143,14 @@ class Settings {
                     if (nn.signum() <= 0 || nd.signum() <= 0 || on.signum() < 0 || od.signum() <= 0 || nn.bitLength() > 80 || nd.bitLength() > 80) return false
                     changes.add(Change(LocalDateTime.parse(p[1]), 'Q', "${m.code}/${sc.code}", "$on/$od>$nn/$nd", 0L, 0L))
                     pairRates["${m.code}/${sc.code}"] = nn to nd }
+                "O" -> { if (p.size != 5 || p[2].isBlank()) return false; val n = p[3].toLong(); if (n <= 0) return false
+                    val syn = p[4].split(";").map { Text.clean(it) }.filter { it.isNotEmpty() }
+                    val t = LocalDateTime.parse(p[1])
+                    oilOps.add(OilOp('O', p[2], price = n, synonyms = syn)); changes.add(Change(t, 'A', OIL, p[2], 0, n)) }
+                "Z" -> { if (p.size != 3 || p[2].isBlank()) return false
+                    oilOps.add(OilOp('Z', p[2])); changes.add(Change(LocalDateTime.parse(p[1]), 'H', OIL, p[2], 0, 0)) }
+                "N" -> { if (p.size != 4 || p[2].isBlank() || p[3].isBlank()) return false
+                    oilOps.add(OilOp('N', p[2], arg = p[3])); changes.add(Change(LocalDateTime.parse(p[1]), 'N', p[2], p[3], 0, 0)) }
                 "I" -> { if (p.size != 5) return false; val n = p[4].toLong(); if (n <= 0) return false
                     itemDefs.getOrPut(Text.key(p[2])) { LinkedHashMap() }.putIfAbsent(Text.key(p[3]), p[3] to n) }
                 else -> return false
@@ -157,8 +177,51 @@ class Settings {
                 val oldT = if (o.first.signum() == 0) "غير محدّد" else Money.ratioText(o.first, o.second, mc)
                 "🕒 $hm — سعر الصرف (1${if (sc.spaced) " " else ""}${sc.sym}): $oldT ← ${Money.ratioText(n.first, n.second, mc)}"
             }
+            'A' -> "🕒 $hm — 🛢️ صنف زيت جديد: ${c.item} بسعر ${Money.lira(c.new)}"
+            'H' -> "🕒 $hm — 🛢️ صنف زيت انشال من القائمة (أرشفة): ${c.item}"
+            'N' -> "🕒 $hm — 🛢️ صنف زيت تغيّر اسمه: ${c.scope} ← ${c.item}"
             else -> "🕒 $hm — سعر ${if (c.scope == OIL) "" else "«${c.scope}» · "}${c.item}: ${Money.lira(c.old)} ← ${Money.lira(c.new)}"
         }
+    }
+
+    /**
+     * قائمة الزيت النهائية: الأصناف الأساسية بعد تطبيق كل عمليات الزيت بترتيبها.
+     * الأرشفة بتخفي الصنف بس (إضافته من جديد بنفس الاسم بترجّعه). تغيير الاسم بيخلّي القديم مرادف.
+     */
+    fun oilCatalog(base: List<OilItem>): List<OilItem> = replayOil(base).filter { !it.second }.map { it.first }
+
+    /** أسماء أصناف الزيت المؤرشفة حالياً. */
+    fun archivedOil(base: List<OilItem>): List<String> = replayOil(base).filter { it.second }.map { it.first.name }
+
+    private class Slot(var item: OilItem, var hidden: Boolean = false)
+
+    /** (الصنف، مؤرشف؟) لكل صنف بعد تطبيق العمليات بالترتيب. */
+    private fun replayOil(base: List<OilItem>): List<Pair<OilItem, Boolean>> {
+        val slots = base.map { Slot(it) }.toMutableList()
+        fun find(name: String, visibleOnly: Boolean): Slot? {
+            val k = Text.key(name)
+            return slots.firstOrNull { (!visibleOnly || !it.hidden) && Text.key(it.item.name) == k }
+        }
+        for (op in oilOps) when (op.kind) {
+            'P' -> find(op.name, true)?.let { it.item = it.item.copy(priceLira = op.price) } ?: find(op.name, false)?.let { it.item = it.item.copy(priceLira = op.price) }
+            'O' -> {
+                val s = find(op.name, false)
+                if (s != null) {
+                    val keys = (listOf(s.item.name) + s.item.synonyms).map { Text.key(it) }.toMutableSet()
+                    val extra = op.synonyms.filter { keys.add(Text.key(it)) }
+                    s.hidden = false; s.item = s.item.copy(priceLira = op.price, synonyms = s.item.synonyms + extra)
+                } else slots.add(Slot(OilItem(Text.clean(op.name), op.price, op.synonyms.filter { Text.key(it) != Text.key(op.name) }.distinctBy { Text.key(it) })))
+            }
+            'Z' -> find(op.name, true)?.hidden = true
+            'N' -> find(op.name, true)?.let { s ->
+                if (find(op.arg, true).let { it == null || it === s }) {
+                    val old = s.item.name
+                    val syn = (s.item.synonyms + old).filter { Text.key(it) != Text.key(op.arg) }.distinctBy { Text.key(it) }
+                    s.item = s.item.copy(name = Text.clean(op.arg), synonyms = syn)
+                }
+            }
+        }
+        return slots.map { it.item to it.hidden }
     }
 
     /** أسطر «سجل الصناديق» للتقرير: إنشاء/حذف الصناديق الخاصة اللي صارت من وقت معيّن. */

@@ -7,3 +7,12 @@ The name "Daftar Dayn / دفتر دين", the author's name and any logo of the 
 are NOT licensed for use as a trademark or brand beyond describing the origin
 of the software. The icon and in-app picture shipped in this repository are
 simple generic placeholders.
+
+Third-party components bundled in the app (v1.1.0 and later), used for reading a
+price-list photo on the phone itself (no internet):
+- Tesseract OCR engine, via Tesseract4Android (https://github.com/adaptech-cz/Tesseract4Android)
+  — Apache License 2.0. Tesseract4Android also bundles Leptonica (BSD 2-Clause)
+  and image libraries under their own permissive licenses.
+- Tesseract language data ara/eng from tessdata_fast
+  (https://github.com/tesseract-ocr/tessdata_fast) — Apache License 2.0.
+  See app/src/main/assets/tessdata/README.txt for the exact source and checksums.

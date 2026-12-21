@@ -13,6 +13,7 @@ It started as a personal tool for one fuel-station accountant, who used it inste
 - Asks before guessing: similar names, big amounts, overpayments, merges, cancellations and closing the day all need a confirmation.
 - Append-only journal: nothing is deleted; corrections are reverse entries. The day can be replayed from the journal.
 - Daily closing report as a text file, plus a small oil-box statement for stations.
+- Manage the oil price list in the app (add / archive / rename items), paste a full price list, or photograph a printed price table: it is read on the phone (Tesseract, Arabic + English, no internet) and every change is shown for review before anything is saved.
 - Works fully **offline**, asks for **no Android permissions**, keeps data only on your device.
 - Optional voice input/read-aloud and device-lock protection (uses what your phone provides).
 

@@ -11,8 +11,10 @@ android {
         applicationId = "org.daftardayn.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        // قارئ الصور (Tesseract) مكتبة أصلية: بس لمعالجات الجوالات (بيصغّر حجم التطبيق)
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // بصمة النسخة: رقم النسخة واسم صاحبها بيجوا من متغيرات البيئة وقت البناء (النسخة الأساسية بتضلّ فاضية).
         // الأحرف غير ASCII بتتحوّل لـ \uXXXX حتى ما تتخربط بأي ترميز.
         fun jlit(s: String): String = s.map { ch ->
@@ -28,6 +30,11 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    // ملفات لغة قارئ الصور لازم تنحفظ بدون ضغط (بتنسخ لمسار عادي أول مرة)
+    androidResources {
+        noCompress += listOf("traineddata")
     }
 
     // توقيع الإصدار: مفتاح خاص بكلمة سر من إعدادات GitHub (KEYSTORE_PASSWORD) — لا شي مكتوب هون.
@@ -64,5 +71,7 @@ android {
 }
 
 dependencies {
+    // قراءة جدول الأسعار من صورة، على الجوال بالكامل (Apache-2.0)
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     testImplementation("junit:junit:4.13.2")
 }

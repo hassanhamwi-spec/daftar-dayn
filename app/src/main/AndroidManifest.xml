@@ -6,6 +6,8 @@
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <!-- تصوير جدول الأسعار بكاميرا الجوال نفسها (بدون صلاحية الكاميرا) -->
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
     </queries>
 
     <application
@@ -26,5 +28,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- ملف صورة الجدول المؤقت: خاص بالتطبيق، الكاميرا بتاخد إذن كتابة مؤقت عليه بس -->
+        <provider
+            android:name=".ScanPhotoProvider"
+            android:authorities="${applicationId}.scan"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

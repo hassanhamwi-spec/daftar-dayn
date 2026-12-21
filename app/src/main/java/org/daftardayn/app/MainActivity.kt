@@ -29,7 +29,9 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.provider.MediaStore
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
@@ -163,6 +165,7 @@ class MainActivity : Activity() {
         }
         titleCol.addView(status)
         header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(headerButton("📷") { showScanChooser() })
         header.addView(headerButton("⚙️") { showSettings() })
         header.addView(headerButton("☰") { showCommandsMenu() })   // آخر عنصر = الزاوية اليسار (الواجهة RTL)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -294,7 +297,7 @@ class MainActivity : Activity() {
 
     // ───────── القائمة المنسدلة ☰: كل الأوامر الجاهزة (بتتحدّث حسب الصناديق الموجودة) ─────────
     /** fill = بينكتب بخانة الكتابة وبتكمّل أنت · send = بيتنفّذ مباشرة (الأوامر الخطرة بتسأل تأكيد بالمحادثة). */
-    private class MenuItem(val label: String, val fill: String? = null, val send: String? = null, val hint: String = "")
+    private class MenuItem(val label: String, val fill: String? = null, val send: String? = null, val hint: String = "", val action: (() -> Unit)? = null)
 
     private fun menuSections(): List<Pair<String, List<MenuItem>>> {
         val e = engine
@@ -323,6 +326,11 @@ class MainActivity : Activity() {
             MenuItem("مبيع زيت (صنف)", fill = "مبيع زيت "),
             MenuItem("أسعار الزيت", send = "اسعار الزيت"),
             MenuItem("تعديل سعر صنف", fill = "سعر "),
+            MenuItem("📷 تصوير جدول أسعار (قراءة القائمة من صورة)", action = { showScanChooser() }),
+            MenuItem("📋 لصق قائمة أسعار (نص)", fill = "استيراد اصناف\n", hint = "الصق تحت هالسطر: كل صنف بسطر (الاسم والسعر)"),
+            MenuItem("➕ صنف زيت جديد", fill = "صنف زيت ", hint = "اكتب الاسم وبعده السعر، مثال: صنف زيت Mobil 10w40 905 الف"),
+            MenuItem("✏️ تغيير اسم صنف", fill = "غير اسم صنف ", hint = "مثال: غير اسم صنف RX 40 الى RX 40 جديد"),
+            MenuItem("🗑️ حذف صنف (أرشفة)", fill = "احذف صنف "),
             MenuItem("كشف صندوق الزيت", send = "كشف صندوق الزيت"),
             MenuItem("اغلق صندوق الزيت", send = "اغلق صندوق الزيت"),
             MenuItem("افتح صندوق زيت جديد", send = "افتح صندوق الزيت"),
@@ -397,6 +405,7 @@ class MainActivity : Activity() {
     }
 
     private fun runMenuItem(mi: MenuItem) {
+        mi.action?.let { it(); return }
         val cmd = mi.send
         if (cmd != null) { send(cmd); return }
         val t = mi.fill ?: return
@@ -537,6 +546,8 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_DEVICE_UNLOCK) { if (resultCode == RESULT_OK) hideLock(); return }
+        if (requestCode == REQ_SCAN_CAMERA) { if (resultCode == RESULT_OK) runScan(ScanPhotoProvider.uri(this), fromCamera = true); return }
+        if (requestCode == REQ_SCAN_PICK) { val u = data?.data; if (resultCode == RESULT_OK && u != null) runScan(u, fromCamera = false); return }
         if (requestCode != REQ_DICTATION || resultCode != RESULT_OK) return
         val heard0 = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
         if (heard0.isEmpty()) return
@@ -1029,6 +1040,97 @@ class MainActivity : Activity() {
             .setNegativeButton("رجوع", null).show()
     }
 
+    // ───────── 📷 قراءة جدول الأسعار من صورة (على الجوال، بدون إنترنت ولا صلاحيات) ─────────
+    private fun showScanChooser() {
+        val items = arrayOf("📷 صوّر جدول الأسعار هلّق", "🖼️ اختار صورة من الجوال", "📋 لصق القائمة كنص")
+        AlertDialog.Builder(this)
+            .setTitle("📷 قراءة قائمة أسعار الزيت")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> startScanCamera()
+                    1 -> startScanPick()
+                    else -> runMenuItem(MenuItem("", fill = "استيراد اصناف\n", hint = "الصق تحت هالسطر: كل صنف بسطر (الاسم والسعر)"))
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+        Toast.makeText(this, "للصورة: ضو منيح، الجدول معبّي الصورة، والجوال موازي للورقة", Toast.LENGTH_LONG).show()
+    }
+
+    private fun startScanCamera() {
+        try {
+            val f = ScanPhotoProvider.photoFile(this); f.delete()
+            val uri = ScanPhotoProvider.uri(this)
+            val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newRawUri("", uri)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_SCAN_CAMERA)
+        } catch (ex: ActivityNotFoundException) {
+            Toast.makeText(this, "ما لقيت تطبيق كاميرا — اختار صورة من الجوال بدالها", Toast.LENGTH_LONG).show()
+        } catch (ex: Exception) {
+            Toast.makeText(this, "ما قدرت افتح الكاميرا: ${ex.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startScanPick() {
+        try {
+            val i = Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_SCAN_PICK)
+        } catch (ex: Exception) {
+            Toast.makeText(this, "ما قدرت افتح الصور: ${ex.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun runScan(uri: android.net.Uri, fromCamera: Boolean) {
+        if (scanning) { Toast.makeText(this, "في صورة عم تنقرا — استنى شوي", Toast.LENGTH_SHORT).show(); return }
+        scanning = true
+        addBubble("⏳ عم إقرأ الصورة… (ممكن تاخد لحد دقيقة)", Kind.NOTE)
+        scrollToEnd()
+        val app = applicationContext
+        Thread {
+            val result = try { Result.success(TableScanner(app).scan(uri)) } catch (t: Throwable) { Result.failure(t) }
+            if (fromCamera) try { ScanPhotoProvider.photoFile(app).delete() } catch (_: Exception) {}
+            runOnUiThread {
+                scanning = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { r ->
+                    if (r.lines.isEmpty()) {
+                        addBubble("ما لقيت ولا سطر فيه سعر بالصورة.\nجرّب: ضو أقوى، قرّب الجوال لحد ما الجدول يعبّي الصورة، وخلّيه موازي للورقة. أو الصق القائمة كنص من ☰.", Kind.NOTE)
+                        scrollToEnd()
+                    } else {
+                        scanCrops = r.crops
+                        send("استيراد اصناف من صورة\n" + r.lines.joinToString("\n"))
+                    }
+                }.onFailure { t ->
+                    addBubble("⚠️ ما قدرت إقرأ الصورة: ${t.message ?: t.javaClass.simpleName}\nما تغيّر شي.", Kind.NOTE)
+                    scrollToEnd()
+                }
+            }
+        }.start()
+    }
+
+    /** صورة صف من الجدول جنب سؤال المراجعة (للمقارنة بالعين). */
+    private fun addScanImage(key: String) {
+        val idx = key.removePrefix("scan:").toIntOrNull() ?: return
+        val bmp = scanCrops[idx] ?: return
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            maxWidth = (resources.displayMetrics.widthPixels * 0.86).toInt()
+            background = rounded(Color.WHITE, 8)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            contentDescription = "صورة الصف من الجدول"
+        }
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2); bottomMargin = dp(6); gravity = Gravity.START
+        }
+        list.addView(iv, lp)
+    }
+
     private fun refreshOptions(options: List<String>) {
         optionsBox.removeAllViews()
         if (options.isEmpty()) { optionsBox.visibility = View.GONE; return }
@@ -1069,6 +1171,7 @@ class MainActivity : Activity() {
         addBubble(text.trim(), Kind.USER)
         val r = e.handle(text)
         r.texts.forEach { addBubble(it, Kind.APP) }
+        r.image?.let { addScanImage(it) }
         r.formal?.let { addFormalButton(it) }
         if (r.exported) addExportButton()
         addSpeakButton(r.texts)
@@ -1085,6 +1188,11 @@ class MainActivity : Activity() {
         private const val MAX_BUBBLES = 400
         private const val REQ_DICTATION = 7301
         private const val REQ_DEVICE_UNLOCK = 7302
+        private const val REQ_SCAN_CAMERA = 7303
+        private const val REQ_SCAN_PICK = 7304
+        /** صور صفوف آخر جدول انقرا (للمراجعة)؛ بتضل إذا انعادت الشاشة. */
+        private var scanCrops: Map<Int, Bitmap> = emptyMap()
+        @Volatile private var scanning = false
         private const val LOCK_AFTER_MS = 120_000L
         // صفحة آخر نسخة (صفحة الإصدارات العامة). التطبيق نفسه ما بيتصل بالإنترنت.
         private const val UPDATE_URL = "https://github.com/hassanhamwi-spec/daftar-dayn/releases/latest"
