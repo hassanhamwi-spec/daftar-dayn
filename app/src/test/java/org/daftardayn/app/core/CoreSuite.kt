@@ -2947,6 +2947,10 @@ object CoreSuite {
         check("v25 import rows", listOf(PriceImport.Row("RX 40", 297_000, 1), PriceImport.Row("كاز", 250_000, 2), PriceImport.Row("Mobil Super 3000 5W40", 905_000, 3),
             PriceImport.Row("RX ATF", 330_000, 4), PriceImport.Row("يورو جلف دوت 3", 171_000, 7), PriceImport.Row("RX 2T", 297_000, 8)), p.rows)
         check("v25 import skipped (no price, foreign currency)", 2, p.skipped.size)
+        // رقم بالاسم مش سعر؛ سطر فيه أكتر من سعر بينسأل
+        val p2 = PriceImport.parse("Mobil Super 3000 5W40 905 الف\nRX 40 297000 330000\nRX 40 297,000 330,000\nMobil Super 3000 5W40 905000\nMobil Super 3000 5W40 905,000")
+        check("v25 model number not a price", listOf(PriceImport.Row("Mobil Super 3000 5W40", 905_000, 0), PriceImport.Row("Mobil Super 3000 5W40", 905_000, 4)), p2.rows)
+        check("v25 ambiguous numbers skipped with reason", 3, p2.skipped.count { it.contains("أكتر من") })
         // نسبة التشابه
         check("v25 ratio same", 1.0, PriceImport.ratio("abcd", "abcd"))
         check("v25 ratio difflib", 0.75, PriceImport.ratio("abcd", "bcde"))
@@ -2961,6 +2965,13 @@ object CoreSuite {
         check("v25 OCR-like name suggests right item", "كاز", ms[1].item?.name)
         ok("v25 big jump needs review", ms[4].reason.contains("السعر"), ms[4].reason)
         ok("v25 ambiguous needs review", ms[5].reason.contains("أكتر من نوع"), ms[5].reason)
+        // درجة لزوجة مختلفة (5w40 مقابل 10w40) = صنف تاني محتمل، ما بيتطبّق تلقائي
+        val g = PriceImport.classify(listOf(PriceImport.Row("Shell Helix HX7 5w40", 650_000, 0), PriceImport.Row("caltex 15w40", 800_000, 1), PriceImport.Row("caltex 10w40", 880_000, 2)), items)
+        check("v25 viscosity grade differs -> check", listOf(PriceImport.Kind.CHECK, PriceImport.Kind.CHECK, PriceImport.Kind.CHANGE), g.map { it.kind })
+        ok("v25 grade reason", g[0].reason.contains("الأرقام"), g[0].reason)
+        // نفس الصنف مرتين بسعرين مختلفين = مراجعة (مش تجاهل)
+        val d = PriceImport.classify(listOf(PriceImport.Row("RX 40", 330_000, 0), PriceImport.Row("RX 40", 300_000, 1), PriceImport.Row("RX 40", 330_000, 2)), items)
+        check("v25 conflicting duplicate -> check, same duplicate -> dup", listOf(PriceImport.Kind.CHANGE, PriceImport.Kind.CHECK, PriceImport.Kind.DUP), d.map { it.kind })
 
         // المحرّك: ملخص بلا تغيير، ثم طبّق الواضح، ثم راجع الباقي صف صف
         val dir = tmp(); val c = Clock(LocalDateTime.of(2026, 12, 21, 8, 0)); val e = newEngine(dir, c)
@@ -2988,10 +2999,19 @@ object CoreSuite {
         ok("v25 stop keeps applied and says so", last(stop).contains("وقّفت المراجعة") && last(stop).contains("تغيّر 1 سعر"), last(stop))
         ok("v25 pending cleared after stop", e.pendingOptions.isEmpty())
         // من صورة: مفتاح صورة الصف بيطلع مع كل خطوة
-        e.handle("استيراد اصناف من صورة\nRX 2T 310,000")
+        e.handle("استيراد اصناف من صورة #7\nRX 2T 310,000")
         val ph = e.handle("🔎 راجع صف صف (1)")
-        check("v25 photo row image key", "scan:0", ph.image)
+        check("v25 photo row image key (tied to scan id)", "scan:7:0", ph.image)
         e.handle("⏹ وقّف المراجعة")
+        e.handle("استيراد اصناف من صورة\nRX 2T 310,000")
+        check("v25 pasted 'from photo' without id = no stale image", null, e.handle("🔎 راجع صف صف (1)").image)
+        e.handle("⏹ وقّف المراجعة")
+        // أمر جديد بنص المراجعة: الرسالة بتقول شو انطبّق، مش «ما سجّلته»
+        e.handle("استيراد اصناف\nRX 20W50 520,000\nزيت تجريبي 100,000")
+        e.handle("🔎 راجع صف صف (2)")
+        e.handle(e.pendingOptions.first { it.startsWith("✅ غيّر سعر RX 20W50") })
+        val ab = last(e.handle("كشف"))
+        ok("v25 abandon mid-review explains what stays", ab.contains("وقفت مراجعة القائمة") && ab.contains("سعر RX 20W50 513000"), ab)
         ok("v25 empty import = usage", last(e.handle("استيراد اصناف")).contains("الصق القائمة"))
         ok("v25 nothing parsable", last(e.handle("استيراد اصناف\nكلام بلا أرقام")).contains("ما لقيت"))
         val e2 = newEngine(dir, c)

@@ -1102,8 +1102,9 @@ class MainActivity : Activity() {
                         addBubble("ما لقيت ولا سطر فيه سعر بالصورة.\nجرّب: ضو أقوى، قرّب الجوال لحد ما الجدول يعبّي الصورة، وخلّيه موازي للورقة. أو الصق القائمة كنص من ☰.", Kind.NOTE)
                         scrollToEnd()
                     } else {
-                        scanCrops = r.crops
-                        send("استيراد اصناف من صورة\n" + r.lines.joinToString("\n"))
+                        scanSeq++
+                        scanCrops = scanSeq to r.crops
+                        send("استيراد اصناف من صورة #$scanSeq\n" + r.lines.joinToString("\n"))
                     }
                 }.onFailure { t ->
                     addBubble("⚠️ ما قدرت إقرأ الصورة: ${t.message ?: t.javaClass.simpleName}\nما تغيّر شي.", Kind.NOTE)
@@ -1115,8 +1116,11 @@ class MainActivity : Activity() {
 
     /** صورة صف من الجدول جنب سؤال المراجعة (للمقارنة بالعين). */
     private fun addScanImage(key: String) {
-        val idx = key.removePrefix("scan:").toIntOrNull() ?: return
-        val bmp = scanCrops[idx] ?: return
+        val parts = key.removePrefix("scan:").split(":")
+        val id = parts.getOrNull(0)?.toIntOrNull() ?: return
+        val idx = parts.getOrNull(1)?.toIntOrNull() ?: return
+        if (scanCrops.first != id) return
+        val bmp = scanCrops.second[idx] ?: return
         val iv = ImageView(this).apply {
             setImageBitmap(bmp)
             adjustViewBounds = true
@@ -1191,7 +1195,9 @@ class MainActivity : Activity() {
         private const val REQ_SCAN_CAMERA = 7303
         private const val REQ_SCAN_PICK = 7304
         /** صور صفوف آخر جدول انقرا (للمراجعة)؛ بتضل إذا انعادت الشاشة. */
-        private var scanCrops: Map<Int, Bitmap> = emptyMap()
+        private var scanCrops: Pair<Int, Map<Int, Bitmap>> = 0 to emptyMap()
+        /** رقم آخر صورة انقرت (بيربط صور الصفوف بقراءتها بس). */
+        private var scanSeq = 0
         @Volatile private var scanning = false
         private const val LOCK_AFTER_MS = 120_000L
         // صفحة آخر نسخة (صفحة الإصدارات العامة). التطبيق نفسه ما بيتصل بالإنترنت.

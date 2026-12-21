@@ -18,7 +18,8 @@ class Engine(
     private val clock: () -> LocalDateTime
 ) {
     private class Opt(val label: String, val cancel: Boolean = false, val run: () -> Reply)
-    private class Pending(val options: List<Opt>, val alias: Map<String, Opt> = emptyMap())
+    /** abandon = الرسالة إذا انكتب أمر جديد بدل الجواب (لازم تبدأ بـ «(ألغيت السؤال السابق»). */
+    private class Pending(val options: List<Opt>, val alias: Map<String, Opt> = emptyMap(), val abandon: String = ABANDON)
 
     var day: Day? = null
         private set
@@ -189,7 +190,7 @@ class Engine(
         if (lines.size > 1) {
             // رسالة جديدة متعددة الأسطر: أي طابور قديم بيتلغى
             if (queue.isNotEmpty()) { texts.add("(ألغيت ${queue.size} أمر قديم كانوا ناطرين)"); queue.clear() }
-            if (pending != null) { pending = null; texts.add("(ألغيت السؤال السابق وما سجّلته)") }
+            pending?.let { texts.add(it.abandon); pending = null }
             queue.addAll(lines); batchTotal = lines.size; batchIndex = 0
             drain(texts)
             return Reply(texts, pendingOptions)
@@ -446,7 +447,7 @@ class Engine(
             pending = null
             // أمر جديد بدل الجواب: نفس فحص «اسم فيه كلمة رقم» قبل التنفيذ
             val r = nameNumberClash(curPre ?: raw, raw) ?: command(raw)
-            return r.copy(texts = listOf("(ألغيت السؤال السابق وما سجّلته)") + r.texts)
+            return r.copy(texts = listOf(p.abandon) + r.texts)
         }
         return command(raw)
     }
@@ -959,11 +960,13 @@ class Engine(
         val head = Text.clean(all[headIdx])
         val body = all.drop(headIdx + 1).joinToString("\n")
         val fromPhoto = Text.key(head).contains("صوره") || Text.key(head).contains("صورة")
+        // رقم الصورة (#12) من الواجهة: بيربط صور الصفوف بهالقراءة بس (مش بصورة قديمة)
+        val scanId = if (fromPhoto) Regex("#(\\d+)").find(head)?.groupValues?.get(1) else null
         safeChat("U|" + esc(head + if (body.isBlank()) "" else "\n" + body.trim()))
         val pre = mutableListOf<String>()
         if (queue.isNotEmpty()) { pre.add("(ألغيت ${queue.size} أمر قديم كانوا ناطرين)"); queue.clear() }
-        if (pending != null) { pending = null; pre.add("(ألغيت السؤال السابق وما سجّلته)") }
-        val r = try { pricedGuard() ?: gate(Book.OIL) ?: importCmd(body, fromPhoto) } catch (e: Exception) {
+        pending?.let { pre.add(it.abandon); pending = null }
+        val r = try { pricedGuard() ?: gate(Book.OIL) ?: importCmd(body, fromPhoto, scanId) } catch (e: Exception) {
             pending = null
             Reply(listOf("⚠️ صار خطأ غير متوقع بقراءة القائمة: ${e.message}\nما تغيّر شي."))
         }
@@ -972,7 +975,7 @@ class Engine(
         return out
     }
 
-    private class ImportSession(val fromPhoto: Boolean) {
+    private class ImportSession(val fromPhoto: Boolean, val scanId: String?) {
         val done = mutableListOf<String>()
         val undo = mutableListOf<String>()
         var prices = 0
@@ -989,7 +992,7 @@ class Engine(
     private fun pct(old: Long, new: Long): String = String.format(java.util.Locale.US, "%+.0f%%", (new.toDouble() / old - 1) * 100)
     private fun pctScore(s: Double): String = "${(s * 100).toInt()}%"
 
-    private fun importCmd(body: String, fromPhoto: Boolean): Reply {
+    private fun importCmd(body: String, fromPhoto: Boolean, scanId: String? = null): Reply {
         if (body.isBlank()) return Reply(listOf(
             "الصق القائمة بنفس الرسالة: أول سطر «استيراد اصناف» وتحته كل صنف بسطر (الاسم والسعر). مثال:\nاستيراد اصناف\nRX 40 330,000\nكاز 260 الف\n" +
                 "أو صوّر جدول الأسعار من زر 📷 فوق. بيطلعلك ملخص، وما بيتغيّر شي إلا بموافقتك."
@@ -1006,31 +1009,34 @@ class Engine(
         val news = by[PriceImport.Kind.NEW].orEmpty(); val same = by[PriceImport.Kind.SAME].orEmpty(); val dups = by[PriceImport.Kind.DUP].orEmpty()
         val sb = StringBuilder("📋 لقيت ${itemsCount(parsed.rows.size)}" + (if (fromPhoto) " بالصورة" else " بالقائمة") + ":")
         if (change.isNotEmpty()) sb.append("\n\n💲 أسعار جديدة (الاسم واضح) — ${change.size}:\n" +
-            change.joinToString("\n") { "• ${it.item!!.name}: ${Money.lira(it.item.priceLira)} ← ${Money.lira(it.row.price)} (${pct(it.item.priceLira, it.row.price)})" })
+            change.joinToString("\n") { "• ${it.item!!.name}: ${Money.lira(it.item.priceLira)} ← ${Money.lira(it.row.price)} (${pct(it.item.priceLira, it.row.price)})" +
+                (if (Text.key(it.row.name) != Text.key(it.item.name)) " — بالقائمة: «${it.row.name}»" else "") })
         if (check.isNotEmpty()) sb.append("\n\n🔎 بدها مراجعة — ${check.size}:\n" +
             check.joinToString("\n") { "• «${it.row.name}» ${Money.lira(it.row.price)} — يمكن «${it.item!!.name}» (تطابق ${pctScore(it.score)}) — ${it.reason}" })
         if (news.isNotEmpty()) sb.append("\n\n➕ مش موجودين بقائمتك — ${news.size}:\n" +
             news.joinToString("\n") { "• «${it.row.name}» ${Money.lira(it.row.price)}" + (it.item?.let { i -> " (أقرب شي: ${i.name})" } ?: "") })
         if (same.isNotEmpty()) sb.append("\n\n✔️ نفس السعر — ${same.size}: ${same.joinToString("، ") { it.item!!.name }}")
-        if (dups.isNotEmpty()) sb.append("\n\n♊ مكرّر (تجاهلته) — ${dups.size}: ${dups.joinToString("، ") { "«${it.row.name}»" }}")
+        if (dups.isNotEmpty()) sb.append("\n\n♊ مكرّر بنفس السعر (تجاهلته) — ${dups.size}: ${dups.joinToString("، ") { "«${it.row.name}» ${Money.lira(it.row.price)}" }}")
         if (parsed.skipped.isNotEmpty()) sb.append("\n\n⏭ أسطر ما فهمتها — ${parsed.skipped.size}: ${parsed.skipped.take(5).joinToString(" · ")}${if (parsed.skipped.size > 5) " …" else ""}")
         val review = change + check + news
         if (review.isEmpty()) return Reply(listOf(sb.append("\n\nكل شي متل ما هو — ما في شي يتغيّر.").toString()))
         sb.append("\n\nلسا ما تغيّر شي. شو بدك؟")
-        val s = ImportSession(fromPhoto)
+        val s = ImportSession(fromPhoto, scanId)
         val opts = mutableListOf<Opt>()
         if (change.isNotEmpty()) opts.add(Opt("✅ طبّق الأسعار الجديدة الواضحة (${change.size})") { applyClearPrices(s, change, check + news) })
         opts.add(Opt("🔎 راجع صف صف (${review.size})") { reviewStep(s, review, 0) })
         if (news.isNotEmpty() && (change.size + check.size) > 0) {
-            opts.add(Opt("💲 راجع الأسعار بس (${change.size + check.size})") { reviewStep(s, change + check, 0) })
-            opts.add(Opt("➕ راجع الأصناف الجديدة بس (${news.size})") { reviewStep(s, news, 0) })
+            opts.add(Opt("💲 راجع الأسعار بس (${change.size + check.size})") { reviewStep(s, change + check, 0, "(الأصناف الجديدة (${news.size}) ما رح تنعرض بهالمراجعة وما رح تنضاف)") })
+            opts.add(Opt("➕ راجع الأصناف الجديدة بس (${news.size})") { reviewStep(s, news, 0, "(الأسعار (${change.size + check.size}) ما رح تنعرض بهالمراجعة وما رح تتغيّر)") })
         }
         return ask(sb.toString(), opts)
     }
 
     /** سؤال بمراجعة القائمة: زر الوقف بيعرض شو تغيّر لهلّق (مش «ما سجّلت شي»). */
     private fun askReview(s: ImportSession, prompt: String, options: List<Opt>, image: String? = null): Reply {
-        pending = Pending(options + Opt("⏹ وقّف المراجعة", cancel = true) { finishImport(s, stopped = true) })
+        val abandon = "(ألغيت السؤال السابق — وقفت مراجعة القائمة هون" + (if (s.undo.isEmpty()) ". ما تغيّر شي.)" else
+            "، واللي طبّقته قبلها بيضل: ${s.prices} سعر و${s.added} صنف. للتراجع: ${s.undo.joinToString(" · ")})")
+        pending = Pending(options + Opt("⏹ وقّف المراجعة", cancel = true) { finishImport(s, stopped = true) }, abandon = abandon)
         return Reply(listOf(prompt), image = image)
     }
 
@@ -1055,10 +1061,11 @@ class Engine(
     private fun applyImportAdd(s: ImportSession, name: String, price: Long): String {
         oilNameProblem(name)?.let { return "❌ «$name»: $it — ما أضفته." }
         oilOwner(name)?.let { return "❌ «$name» موجود أصلاً باسم «${it.name}» — ما أضفته." }
+        val wasArchived = archivedOilName(name) != null
         saveSetting(settings.encodeOilAdd(clock(), name, price, emptyList()))?.let { return "❌ «$name»: $it" }
         refreshItems()
         s.added++; s.undo.add("احذف صنف $name")
-        return "✅ انضاف «$name» بسعر ${Money.lira(price)}"
+        return if (wasArchived) "✅ رجع «$name» من الأرشيف بسعر ${Money.lira(price)}" else "✅ انضاف «$name» بسعر ${Money.lira(price)}"
     }
 
     private fun reviewStep(s: ImportSession, steps: List<PriceImport.Match>, i: Int, prefix: String? = null): Reply {
@@ -1095,15 +1102,16 @@ class Engine(
                 else priceOpt("↔ هو «${a.name}» — غيّر السعر لـ ${Money.lira(row.price)}", a))
         }
         if (m.kind != PriceImport.Kind.CHANGE && oilNameProblem(row.name) == null && oilOwner(row.name) == null) {
-            val add = Opt("➕ أضف «${row.name}» صنف جديد بسعر ${Money.lira(row.price)}") { next(applyImportAdd(s, row.name, row.price)) }
+            val arch = archivedOilName(row.name)
+            val add = Opt(if (arch != null) "🗄️ رجّع «$arch» المؤرشف بسعر ${Money.lira(row.price)}" else "➕ أضف «${row.name}» صنف جديد بسعر ${Money.lira(row.price)}") { next(applyImportAdd(s, row.name, row.price)) }
             // تطابق ضعيف: «صنف جديد» أول زر، حتى ما ينكبس اقتراح غلط بالغلط
             if (m.score < 0.72) opts.add(0, add) else opts.add(add)
         }
         opts.add(Opt("⏭ تجاهل هالصف") { next("⏭ «${row.name}»: تجاهلته.") })
         if (m.kind != PriceImport.Kind.CHANGE) sb.append("\n(إذا الاسم مقروء غلط: تجاهل، وبعدين اكتب: صنف زيت <الاسم الصح> <السعر>)")
-        if (s.fromPhoto) sb.append("\n📷 قارن مع صورة الصف 👇")
+        if (s.scanId != null) sb.append("\n📷 قارن مع صورة الصف 👇")
         sb.append("\n(اللي طبّقته قبل بيضل)")
-        return askReview(s, sb.toString(), opts, image = if (s.fromPhoto) "scan:${row.line}" else null)
+        return askReview(s, sb.toString(), opts, image = s.scanId?.let { "scan:$it:${row.line}" })
     }
 
     private fun finishImport(s: ImportSession, stopped: Boolean, head: String? = null): Reply {
@@ -2722,6 +2730,7 @@ class Engine(
 
     companion object {
         private const val BIG_QTY = 50
+        private const val ABANDON = "(ألغيت السؤال السابق وما سجّلته)"
         val HELP = """
             📘 الأوامر:
             • دين: ابو حلب 30 الف — باسل 200 دولار و 210.000

@@ -93,9 +93,11 @@ object ScanImage {
         val hist = IntArray(256); var n = 0
         for (y in 0 until g.h step f) for (x in 0 until g.w step f) { hist[g[x, y]]++; n++ }
         val th = otsu(hist, n)
-        val xs = ArrayList<Int>(); val ys = ArrayList<Int>()
-        for (y in 0 until g.h step f) for (x in 0 until g.w step f) if (g[x, y] <= th) { xs.add(x / f); ys.add(y / f) }
-        if (xs.size < 50) return 0.0
+        var cnt = 0
+        for (y in 0 until g.h step f) for (x in 0 until g.w step f) if (g[x, y] <= th) cnt++
+        if (cnt < 50) return 0.0
+        val xs = IntArray(cnt); val ys = IntArray(cnt); var k = 0
+        for (y in 0 until g.h step f) for (x in 0 until g.w step f) if (g[x, y] <= th) { xs[k] = x / f; ys[k] = y / f; k++ }
         val hh = g.h / f + 1; val ww = g.w / f + 1
         var bestA = 0.0; var bestS = -1.0
         var a = -maxDeg

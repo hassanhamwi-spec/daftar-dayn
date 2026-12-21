@@ -42,7 +42,7 @@ class TableScanner(private val ctx: Context) {
             val rr = min(w, r.right + pad); val b = min(h, r.bottom + pad)
             if (rr - l < 4 || b - t < 4) return@forEachIndexed
             var c = Bitmap.createBitmap(bmp, l, t, rr - l, b - t)
-            if (c.width > 1000) c = Bitmap.createScaledBitmap(c, 1000, max(1, c.height * 1000 / c.width), true)
+            if (c.width > 800) c = Bitmap.createScaledBitmap(c, 800, max(1, c.height * 800 / c.width), true)
             crops[i] = c
         }
         bmp.recycle()
@@ -55,7 +55,8 @@ class TableScanner(private val ctx: Context) {
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: throw IllegalStateException("ما قدرت افتح الصورة")
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("الملف مش صورة مفهومة")
         var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2400) sample *= 2
+        // فك الصورة مصغّرة من الأول (صورة 12 ميغا كاملة بتاكل ذاكرة كتير): أطول ضلع ~2000–4000
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2000) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: throw IllegalStateException("ما قدرت اقرأ الصورة")
         val rot = try {
@@ -114,5 +115,5 @@ class TableScanner(private val ctx: Context) {
         return base
     }
 
-    companion object { private const val MAX_CROPS = 150 }
+    companion object { private const val MAX_CROPS = 80 }
 }

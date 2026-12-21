@@ -43,24 +43,26 @@ object PriceImport {
             if (keys.any { it in foreignTok || (it.length > 1 && it.any { c -> c.isDigit() } && (it.startsWith("$") || it.endsWith("$"))) }) {
                 skipped.add("$raw (عملة غير الليرة)"); return@forEachIndexed
             }
-            // السعر: أكبر رقم بشكل سعر (297,000 أو 297000). أرقام الاسم الصغيرة (10w40، 3000) بتضل من الاسم.
-            var best = -1; var bestVal = 0L
-            for (i in toks.indices) {
+            // السعر، بالترتيب: (1) رقم بفواصل آلاف (297,000) — إذا في أكتر من واحد السطر ملتبس؛
+            // (2) ذيل مكتوب بكلمة وحدة (905 الف)؛ (3) رقم وحيد بلا فواصل (297000). أرقام الاسم (10w40، 3000) بتضل من الاسم.
+            class Cand(val i: Int, val v: Long, val sep: Boolean)
+            val cands = toks.indices.mapNotNull { i ->
                 val t = toks[i].trim('.', ',', '،', ':', '؛', '-', '–', '—', '=', '(', ')')
-                if (!priceShape.matches(t)) continue
-                val v = t.replace(Regex("[,.،٬']"), "").toLongOrNull() ?: continue
-                if (v > bestVal) { bestVal = v; best = i }
+                if (!priceShape.matches(t)) return@mapNotNull null
+                val v = t.replace(Regex("[,.،٬']"), "").toLongOrNull() ?: return@mapNotNull null
+                if (v in MIN_PRICE..MAX_PRICE) Cand(i, v, t.any { !it.isDigit() }) else null
             }
-            var nameToks: List<String>
-            var price: Long
-            if (best >= 0 && bestVal in MIN_PRICE..MAX_PRICE) {
-                price = bestVal
-                nameToks = toks.filterIndexed { i, _ -> i != best }
-            } else {
-                // صيغة مكتوبة: «RX 40 297 الف» — أقصر ذيل بيبدأ برقم وبينقرا مبلغ
-                val split = splitTrailingAmount(toks)
-                if (split == null) { skipped.add(raw); return@forEachIndexed }
-                nameToks = split.first; price = split.second
+            val sepC = cands.filter { it.sep }
+            val worded = splitTrailingAmount(toks)?.takeIf { (n, _) -> toks.drop(n.size).any { t -> t.none { it.isDigit() } } }
+            val nameToks: List<String>
+            val price: Long
+            when {
+                sepC.size == 1 -> { price = sepC[0].v; nameToks = toks.filterIndexed { i, _ -> i != sepC[0].i } }
+                sepC.size > 1 -> { skipped.add("$raw (أكتر من سعر بالسطر)"); return@forEachIndexed }
+                worded != null -> { price = worded.second; nameToks = worded.first }
+                cands.size == 1 -> { price = cands[0].v; nameToks = toks.filterIndexed { i, _ -> i != cands[0].i } }
+                cands.size > 1 -> { skipped.add("$raw (أكتر من رقم — اكتب السعر بفواصل: 905,000)"); return@forEachIndexed }
+                else -> { skipped.add(raw); return@forEachIndexed }
             }
             val name = Text.clean(nameToks.filter { !junk.matches(Text.key(it)) }.joinToString(" ").trim(':', '-', '–', '—', '=', '.', '،', ','))
             if (name.isEmpty() || name.none { it.isLetter() }) { skipped.add(raw); return@forEachIndexed }
@@ -117,6 +119,12 @@ object PriceImport {
         return bestK + matched(a, a0, bestI, b, b0, bestJ) + matched(a, bestI + bestK, a1, b, bestJ + bestK, b1)
     }
 
+    /** أرقام الاسم (10، 40، 3000…) مرتّبة: «5w40» و«10w40» أسماء متشابهة بس أصناف مختلفة. */
+    fun digitGroups(s: String): List<String> = Regex("\\d+").findAll(Text.latinDigits(Text.key(s))).map { it.value.trimStart('0').ifEmpty { "0" } }.toList().sorted()
+
+    /** أرقام السطر هي نفسها أرقام الاسم الرسمي أو واحد من الأسماء التانية. */
+    fun digitsAgree(text: String, item: OilItem): Boolean = digitGroups(text).let { d -> (listOf(item.name) + item.synonyms).any { digitGroups(it) == d } }
+
     fun similarity(a: String, b: String): Double = maxOf(ratio(norm(a), norm(b)), ratio(normSorted(a), normSorted(b)))
 
     /** أفضل نسبة تطابق بين نص وصنف (الاسم الرسمي وكل المرادفات). */
@@ -125,6 +133,7 @@ object PriceImport {
     /** يصنّف كل سطر مقابل القائمة الحالية. */
     fun classify(rows: List<Row>, items: List<OilItem>): List<Match> {
         val seen = HashSet<String>()
+        val firstPrice = HashMap<String, Long>()
         return rows.map { row ->
             val ranked = items.map { it to score(row.name, it) }.sortedByDescending { it.second }
             val top = ranked.firstOrNull()
@@ -137,6 +146,7 @@ object PriceImport {
                 else -> {
                     val jump = row.price.toDouble() / it1.priceLira.toDouble()
                     val reason = when {
+                        !digitsAgree(row.name, it1) -> "الأرقام بالاسم مختلفة (${digitGroups(row.name).joinToString("/").ifEmpty { "بلا أرقام" }})"
                         s1 < OK_SCORE -> "الاسم مش واضح كفاية"
                         s1 - s2 < OK_MARGIN -> "الاسم قريب من أكتر من صنف"
                         it1.isAmbiguous -> "الصنف إلو أكتر من نوع"
@@ -145,9 +155,13 @@ object PriceImport {
                     }
                     when {
                         reason.isNotEmpty() -> Match(row, Kind.CHECK, it1, s1, alts, reason)
-                        !seen.add(Text.key(it1.name)) -> Match(row, Kind.DUP, it1, s1, alts, "الصنف مكرّر بالقائمة")
-                        row.price == it1.priceLira -> Match(row, Kind.SAME, it1, s1)
-                        else -> Match(row, Kind.CHANGE, it1, s1)
+                        !seen.add(Text.key(it1.name)) -> {
+                            val first = firstPrice[Text.key(it1.name)]
+                            if (first != null && first != row.price) Match(row, Kind.CHECK, it1, s1, alts, "الصنف مكرّر بالقائمة بسعر تاني")
+                            else Match(row, Kind.DUP, it1, s1, alts, "الصنف مكرّر بالقائمة")
+                        }
+                        row.price == it1.priceLira -> Match(row, Kind.SAME, it1, s1).also { _ -> firstPrice[Text.key(it1.name)] = row.price }
+                        else -> Match(row, Kind.CHANGE, it1, s1).also { _ -> firstPrice[Text.key(it1.name)] = row.price }
                     }
                 }
             }
